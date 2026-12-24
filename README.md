@@ -4,7 +4,7 @@ OpenCloak is an Android VPN application built with Kotlin Compose, based on Cake
 
 ## Features
 
-- **Interactive map**: pick a country on the map. The map lights up around it when you connect.
+- **Interactive map**: pick a country on the map. It fills with colour when you connect.
 - **Automatic server list**: free public servers from [VPN Gate](https://www.vpngate.net), refreshed when the app opens and saved for offline starts. If one server doesn't answer, the app tries the next one in that country.
 - **Your own servers**: import an `.ovpn` file from any provider.
 - **Search and favourites**, dark and light themes, and a connection log.

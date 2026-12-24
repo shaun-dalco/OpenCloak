@@ -7,19 +7,23 @@ import kotlin.math.tan
 
 data class GeoPoint(val latitude: Double, val longitude: Double)
 
-/** Size of the area worldmap.webp covers, in the units [project] returns. */
+/** Size of the world map, in the units [project] returns. The left and right edges meet. */
 const val MAP_WIDTH = 1020f
-const val MAP_HEIGHT = 560f
+const val MAP_HEIGHT = 520f
 
-/**
- * Places a point on worldmap.webp. The artwork uses a Miller projection; the constants were
- * measured from its coastlines.
- */
+/** The map's edge runs through the Bering Strait, where it doesn't cut any country in two. */
+private const val WEST_EDGE = -169.0
+private const val NORTH_EDGE = 84.0
+
+/** Places a point on the map, using a Miller projection. tools/make_world_map.py does the same. */
 fun project(point: GeoPoint): Pair<Float, Float> {
-    val x = 480 + 2.62 * point.longitude
-    val y = 353 - 200 * ln(tan(PI / 4 + 0.4 * point.latitude * PI / 180))
+    val x = (point.longitude - WEST_EDGE).mod(360.0) * MAP_WIDTH / 360
+    val y = millerHeight(NORTH_EDGE) - millerHeight(point.latitude)
     return x.toFloat() to y.toFloat()
 }
+
+private fun millerHeight(latitude: Double) =
+    1.25 * MAP_WIDTH / (2 * PI) * ln(tan(PI / 4 + 0.4 * latitude * PI / 180))
 
 fun countryName(code: String): String? =
     Locale.Builder().setRegion(code).build().displayCountry.takeIf { it.isNotBlank() && it != code }

@@ -57,7 +57,6 @@ import com.hotmail.shaundalco.opencloak.AppState
 import com.hotmail.shaundalco.opencloak.ListStatus
 import com.hotmail.shaundalco.opencloak.R
 import com.hotmail.shaundalco.opencloak.data.Location
-import com.hotmail.shaundalco.opencloak.ui.theme.MapColors
 import com.hotmail.shaundalco.opencloak.vpn.FailReason
 import com.hotmail.shaundalco.opencloak.vpn.Traffic
 import com.hotmail.shaundalco.opencloak.vpn.VpnState
@@ -75,7 +74,7 @@ fun HomeScreen(
     onOpenServers: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(MapColors.Ground)) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         val wide = maxWidth > maxHeight && maxWidth >= 600.dp
         val panel: @Composable (Modifier, Shape) -> Unit = { modifier, shape ->
             ConnectionPanel(app, vpn, traffic, onConnect, onDisconnect, onOpenServers, shape, modifier)
@@ -112,9 +111,9 @@ private fun TopBar(onOpenSettings: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("OpenCloak", style = MaterialTheme.typography.titleLarge, color = MapColors.Ink)
+        Text("OpenCloak", style = MaterialTheme.typography.titleLarge)
         IconButton(onOpenSettings) {
-            Icon(painterResource(R.drawable.ic_settings), "Settings", tint = MapColors.Ink)
+            Icon(painterResource(R.drawable.ic_settings), "Settings")
         }
     }
 }

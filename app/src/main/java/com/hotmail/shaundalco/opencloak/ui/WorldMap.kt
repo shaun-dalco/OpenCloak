@@ -12,7 +12,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.VectorConverter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -20,8 +19,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,32 +33,29 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import com.hotmail.shaundalco.opencloak.R
 import com.hotmail.shaundalco.opencloak.data.GeoPoint
 import com.hotmail.shaundalco.opencloak.data.Location
 import com.hotmail.shaundalco.opencloak.data.MAP_HEIGHT
 import com.hotmail.shaundalco.opencloak.data.MAP_WIDTH
 import com.hotmail.shaundalco.opencloak.data.project
-import com.hotmail.shaundalco.opencloak.ui.theme.MapColors
 import com.hotmail.shaundalco.opencloak.vpn.VpnState
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
@@ -65,8 +63,8 @@ import kotlinx.coroutines.launch
 private val Europe = GeoPoint(45.0, 15.0)
 
 /**
- * The world map, centred on the selected location. It is dim while disconnected; a live connection
- * lights the area around its server and leaves the rest of the world dark.
+ * The world map, centred on the selected location. The selected country is filled in, faintly while
+ * disconnected and in the "connected" colour once the VPN is up. The map wraps around sideways.
  *
  * [bottomInset] is how much of the bottom is covered by other content.
  */
@@ -79,39 +77,45 @@ fun WorldMap(
     bottomInset: Dp,
     modifier: Modifier = Modifier,
 ) {
-    val image = ImageBitmap.imageResource(R.drawable.worldmap)
-    val connected = vpn is VpnState.On
+    val assets = LocalContext.current.assets
+    val outlines = remember { loadWorldOutlines(assets) }
     val connecting = vpn is VpnState.Connecting
+
+    val colors = MaterialTheme.colorScheme
+    val land = lerp(colors.background, colors.outlineVariant, 0.7f)
+    val landWithServers = lerp(colors.outlineVariant, colors.outline, 0.25f)
+    val accent by animateColorAsState(
+        if (vpn is VpnState.On) colors.tertiary else colors.primary, tween(600), label = "accent"
+    )
+    val strength by animateFloatAsState(
+        when (vpn) {
+            is VpnState.On -> 1f
+            is VpnState.Connecting -> 0.7f
+            else -> 0.45f
+        },
+        tween(600),
+        label = "strength",
+    )
+    val served = remember(locations) { locations.mapNotNull { it.countryCode }.toSet() }
 
     val target = selected?.position ?: Europe
     val centre = remember { Animatable(project(target).toOffset(), Offset.VectorConverter) }
     LaunchedEffect(target) {
-        centre.animateTo(project(target).toOffset(), tween(700, easing = LinearOutSlowInEasing))
+        val end = project(target).toOffset().nearestTo(centre.value.x)
+        centre.animateTo(end, tween(700, easing = LinearOutSlowInEasing))
     }
 
-    val brightness by animateFloatAsState(
-        when {
-            connected -> 1.75f
-            connecting -> 1.25f
-            else -> 1.05f
-        },
-        tween(900),
-        label = "brightness",
-    )
-    val saturation by animateFloatAsState(if (connected) 1.15f else 0.75f, tween(900), label = "saturation")
-    val shade by animateFloatAsState(if (connected) 0.86f else 0f, tween(900), label = "shade")
-
     val scope = rememberCoroutineScope()
-    BoxWithConstraints(modifier.clipToBounds().background(MapColors.Ground)) {
-        // Large screens zoom in, so the edge of the artwork stays out of sight.
+    BoxWithConstraints(modifier.clipToBounds().background(colors.background)) {
+        // Large screens zoom in, so the world is never shown twice side by side.
         val density = LocalDensity.current
-        val unit = with(density) { maxOf(1.5.dp.toPx(), constraints.maxWidth / 680f) }
+        val unit = with(density) { maxOf(1.8.dp.toPx(), constraints.maxWidth / 680f) }
         val focus = with(density) {
             Offset(constraints.maxWidth / 2f, (constraints.maxHeight - bottomInset.toPx()) * 0.54f)
         }
 
         fun place(position: GeoPoint): Offset =
-            (project(position).toOffset() - centre.value) * unit + focus
+            (project(position).toOffset().nearestTo(centre.value.x) - centre.value) * unit + focus
 
         Canvas(
             Modifier
@@ -121,49 +125,41 @@ fun WorldMap(
                         change.consume()
                         scope.launch {
                             val moved = centre.value - drag / unit
-                            centre.snapTo(
-                                Offset(
-                                    moved.x.coerceIn(0f, MAP_WIDTH),
-                                    moved.y.coerceIn(0f, MAP_HEIGHT),
-                                )
-                            )
+                            centre.snapTo(Offset(moved.x, moved.y.coerceIn(0f, MAP_HEIGHT)))
                         }
                     }
                 }
         ) {
             val origin = focus - centre.value * unit
-            val filter = ColorMatrix().apply {
-                setToSaturation(saturation)
-                timesAssign(ColorMatrix().apply { setToScale(brightness, brightness, brightness, 1f) })
+            val visible = Rect(-origin / unit, size / unit)
+            val border = Stroke(0.75.dp.toPx() / unit)
+            withTransform({
+                translate(origin.x, origin.y)
+                scale(unit, unit, Offset.Zero)
+            }) {
+                val firstCopy = floor(visible.left / MAP_WIDTH).toInt()
+                val lastCopy = floor(visible.right / MAP_WIDTH).toInt()
+                for (copy in firstCopy..lastCopy) {
+                    val shift = copy * MAP_WIDTH
+                    translate(left = shift) {
+                        for (country in outlines) {
+                            if (!country.bounds.translate(shift, 0f).overlaps(visible)) continue
+                            val fill = when (country.code) {
+                                selected?.countryCode -> lerp(land, accent, strength)
+                                in served -> landWithServers
+                                else -> land
+                            }
+                            drawPath(country.path, fill)
+                            drawPath(country.path, colors.background, style = border)
+                        }
+                    }
+                }
             }
-            drawImage(
-                image,
-                dstOffset = IntOffset(origin.x.roundToInt(), origin.y.roundToInt()),
-                dstSize = IntSize((MAP_WIDTH * unit).roundToInt(), (MAP_HEIGHT * unit).roundToInt()),
-                colorFilter = ColorFilter.colorMatrix(filter),
-                filterQuality = FilterQuality.Medium,
-            )
-            val light = selected?.position?.let(::place) ?: focus
-            drawRect(
-                Brush.radialGradient(
-                    0.26f to Color.Transparent,
-                    1f to MapColors.Ground.copy(alpha = shade),
-                    center = light,
-                    radius = 230.dp.toPx(),
-                )
-            )
-            // Keeps the title and the status bar readable over bright land.
-            drawRect(
-                Brush.verticalGradient(
-                    listOf(MapColors.Ground.copy(alpha = 0.6f), Color.Transparent),
-                    endY = 120.dp.toPx(),
-                )
-            )
         }
 
         if (connecting) {
             val point = selected?.position ?: Europe
-            Pulse(Modifier.centredAt { place(point) })
+            Pulse(accent, Modifier.centredAt { place(point) })
         }
 
         locations.forEach { location ->
@@ -172,7 +168,7 @@ fun WorldMap(
                 Pin(
                     name = location.name,
                     selected = location.key == selected?.key,
-                    connected = connected,
+                    accent = accent,
                     onClick = { onSelect(location) },
                     modifier = Modifier.centredAt { place(position) },
                 )
@@ -180,6 +176,10 @@ fun WorldMap(
         }
     }
 }
+
+/** The copy of this point that is closest to [x] on a map that repeats sideways. */
+private fun Offset.nearestTo(x: Float) =
+    copy(x = this.x + MAP_WIDTH * ((x - this.x) / MAP_WIDTH).roundToInt())
 
 private val PinTouchSize = 44.dp
 
@@ -194,13 +194,11 @@ private fun Modifier.centredAt(point: () -> Offset) = this
 private fun Pin(
     name: String,
     selected: Boolean,
-    connected: Boolean,
+    accent: Color,
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    val ring by animateColorAsState(
-        if (connected) MapColors.Connected else MapColors.Bronze, label = "ring"
-    )
+    val colors = MaterialTheme.colorScheme
     Box(
         modifier
             .semantics {
@@ -215,26 +213,26 @@ private fun Pin(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        if (selected) {
-            Box(Modifier.size(22.dp).background(MapColors.Ground, CircleShape).border(5.dp, ring, CircleShape))
-        } else {
-            Box(
-                Modifier.size(12.dp).background(MapColors.Ink, CircleShape)
-                    .border(2.dp, MapColors.Ground, CircleShape)
-            )
-        }
+        if (selected) Box(Modifier.size(28.dp).background(accent.copy(alpha = 0.25f), CircleShape))
+        Box(
+            Modifier
+                .size(if (selected) 12.dp else 10.dp)
+                .background(colors.background, CircleShape)
+                .padding(2.dp)
+                .background(if (selected) accent else colors.onSurfaceVariant, CircleShape)
+        )
     }
 }
 
 @Composable
-private fun Pulse(modifier: Modifier) {
+private fun Pulse(color: Color, modifier: Modifier) {
     val progress by rememberInfiniteTransition(label = "pulse").animateFloat(
         0f, 1f, infiniteRepeatable(tween(1600, easing = LinearOutSlowInEasing)), label = "pulse"
     )
     Canvas(modifier) {
         drawCircle(
-            MapColors.Bronze.copy(alpha = 1f - progress),
-            radius = (28 + 60 * progress).dp.toPx(),
+            color.copy(alpha = 1f - progress),
+            radius = (12 + 60 * progress).dp.toPx(),
             style = Stroke(2.dp.toPx()),
         )
     }
