@@ -6,7 +6,6 @@ import android.os.RemoteException
 import android.os.SystemClock
 import de.blinkt.openvpn.OpenVpnApi
 import de.blinkt.openvpn.core.ConnectionStatus
-import de.blinkt.openvpn.core.OpenVPNService
 import de.blinkt.openvpn.core.VpnStatus
 import com.hotmail.shaundalco.opencloak.data.VpnServer
 import kotlinx.coroutines.CoroutineScope
@@ -123,9 +122,7 @@ object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
     private suspend fun stopAndWait(context: Context) {
         val current = level.value
         if (current == ConnectionStatus.LEVEL_NOTCONNECTED) return
-        context.startService(
-            Intent(context, OpenVPNService::class.java).setAction(OpenVPNService.DISCONNECT_VPN)
-        )
+        OpenVpnApi.stopVpn(context)
         withTimeoutOrNull(STOP_TIMEOUT_MS) {
             level.first { it == ConnectionStatus.LEVEL_NOTCONNECTED }
         }

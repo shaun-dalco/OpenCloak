@@ -12,13 +12,17 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.ServiceConnection;
+import android.content.SharedPreferences;
 import android.os.IBinder;
 import android.os.RemoteException;
+import android.widget.Toast;
 
 import de.blinkt.openvpn.LaunchVPN;
 import de.blinkt.openvpn.R;
+import de.blinkt.openvpn.core.GlobalPreferences;
 import de.blinkt.openvpn.core.IOpenVPNServiceInternal;
 import de.blinkt.openvpn.core.OpenVPNService;
+import de.blinkt.openvpn.core.Preferences;
 import de.blinkt.openvpn.core.ProfileManager;
 import de.blinkt.openvpn.core.VpnStatus;
 
@@ -27,8 +31,8 @@ import de.blinkt.openvpn.core.VpnStatus;
  */
 public class DisconnectVPN extends Activity implements DialogInterface.OnClickListener, DialogInterface.OnCancelListener {
     private IOpenVPNServiceInternal mService;
-    private ServiceConnection mConnection = new ServiceConnection() {
-
+    private boolean disconnectPending = false;
+    private final ServiceConnection mConnection = new ServiceConnection() {
 
 
         @Override
@@ -36,6 +40,14 @@ public class DisconnectVPN extends Activity implements DialogInterface.OnClickLi
                                        IBinder service) {
 
             mService = IOpenVPNServiceInternal.Stub.asInterface(service);
+            if (disconnectPending) {
+                try {
+                    mService.stopVPN(false);
+                } catch (RemoteException e) {
+                    VpnStatus.logException(e);
+                }
+                finish();
+            }
         }
 
         @Override
@@ -50,8 +62,14 @@ public class DisconnectVPN extends Activity implements DialogInterface.OnClickLi
         super.onResume();
         Intent intent = new Intent(this, OpenVPNService.class);
         intent.setAction(OpenVPNService.START_SERVICE);
+        SharedPreferences prefs = Preferences.getDefaultSharedPreferences(this);
+        if (prefs.getBoolean("disableconfirmation", false)) {
+            disconnectPending = true;
+            Toast.makeText(this, "Disconnecting VPN", Toast.LENGTH_LONG).show();
+        } else {
+            showDisconnectDialog();
+        }
         bindService(intent, mConnection, Context.BIND_AUTO_CREATE);
-        showDisconnectDialog();
     }
 
     @Override
@@ -65,7 +83,8 @@ public class DisconnectVPN extends Activity implements DialogInterface.OnClickLi
         builder.setTitle(R.string.title_cancel);
         builder.setMessage(R.string.cancel_connection_query);
         builder.setNegativeButton(android.R.string.cancel, this);
-        builder.setPositiveButton(R.string.cancel_connection, this);
+        if (!GlobalPreferences.getForceConnected())
+            builder.setPositiveButton(R.string.cancel_connection, this);
         builder.setNeutralButton(R.string.reconnect, this);
         builder.setOnCancelListener(this);
 
@@ -75,17 +94,20 @@ public class DisconnectVPN extends Activity implements DialogInterface.OnClickLi
     @Override
     public void onClick(DialogInterface dialog, int which) {
         if (which == DialogInterface.BUTTON_POSITIVE) {
-            ProfileManager.setConntectedVpnProfileDisconnected(this);
+            ProfileManager.setConnectedVpnProfileDisconnected(this);
             if (mService != null) {
                 try {
                     mService.stopVPN(false);
                 } catch (RemoteException e) {
                     VpnStatus.logException(e);
                 }
+            } else {
+                disconnectPending = true;
             }
         } else if (which == DialogInterface.BUTTON_NEUTRAL) {
             Intent intent = new Intent(this, LaunchVPN.class);
             intent.putExtra(LaunchVPN.EXTRA_KEY, VpnStatus.getLastConnectedVPNProfile());
+            intent.putExtra(OpenVPNService.EXTRA_START_REASON, "Reconnect button pressed.");
             intent.setAction(Intent.ACTION_MAIN);
             startActivity(intent);
         }

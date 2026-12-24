@@ -8,8 +8,8 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hotmail.shaundalco.opencloak.data.ThemeChoice
 import com.hotmail.shaundalco.opencloak.ui.OpenCloakApp
 import com.hotmail.shaundalco.opencloak.ui.theme.OpenCloakTheme
@@ -21,7 +21,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            val app by model.state.collectAsState()
+            val app by model.state.collectAsStateWithLifecycle()
             val dark = when (app.theme) {
                 ThemeChoice.System -> isSystemInDarkTheme()
                 ThemeChoice.Dark -> true

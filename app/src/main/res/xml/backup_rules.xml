@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Imported configs hold private keys and passwords, so they stay on the phone. -->
+<!-- Imported configs and the saved VPN profile hold private keys and passwords, so they stay on the phone. -->
 <full-backup-content>
     <exclude domain="file" path="configs.json" />
     <exclude domain="file" path="servers.csv" />
+    <exclude domain="file" path="temporary-vpn-profile.vp" />
 </full-backup-content>

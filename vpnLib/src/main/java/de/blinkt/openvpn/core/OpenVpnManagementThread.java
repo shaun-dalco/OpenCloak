@@ -10,13 +10,15 @@ import android.content.Intent;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
 import android.net.LocalSocketAddress;
-import android.os.Build;
 import android.os.Handler;
 import android.os.ParcelFileDescriptor;
 import androidx.annotation.NonNull;
-import androidx.annotation.RequiresApi;
+
 import android.system.Os;
 import android.util.Log;
+
+import org.jetbrains.annotations.NotNull;
+
 import de.blinkt.openvpn.R;
 import de.blinkt.openvpn.VpnProfile;
 
@@ -43,16 +45,17 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
     private boolean mWaitingForRelease = false;
     private long mLastHoldRelease = 0;
     private LocalSocket mServerSocketLocal;
+    private int maxAccMessageSize = 1200;
 
     private pauseReason lastPauseReason = pauseReason.noNetwork;
     private PausedStateCallback mPauseCallback;
     private boolean mShuttingDown;
-    private Runnable mResumeHoldRunnable = () -> {
+    private final Runnable mResumeHoldRunnable = () -> {
         if (shouldBeRunning()) {
             releaseHoldCmd();
         }
     };
-    private Runnable orbotStatusTimeOutRunnable = new Runnable() {
+    private final Runnable orbotStatusTimeOutRunnable = new Runnable() {
         @Override
         public void run() {
             sendProxyCMD(Connection.ProxyType.SOCKS5, "127.0.0.1", Integer.toString(OrbotHelper.SOCKS_PROXY_PORT_DEFAULT), false);
@@ -103,7 +106,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
         synchronized (active) {
             boolean sendCMD = false;
             for (OpenVpnManagementThread mt : active) {
-                sendCMD = mt.managmentCommand("signal SIGINT\n");
+                sendCMD = mt.managementCommand("signal SIGINT\n");
                 try {
                     if (mt.mSocket != null)
                         mt.mSocket.close();
@@ -131,6 +134,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             } catch (IOException e) {
                 // wait 300 ms before retrying
                 try {
+                    //noinspection BusyWait
                     Thread.sleep(300);
                 } catch (InterruptedException ignored) {
                 }
@@ -147,15 +151,13 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             VpnStatus.logException(e);
         }
         return false;
-
-
     }
 
     /**
      * @param cmd command to write to management socket
      * @return true if command have been sent
      */
-    public boolean managmentCommand(String cmd) {
+    public boolean managementCommand(String cmd) {
         try {
             if (mSocket != null && mSocket.getOutputStream() != null) {
                 mSocket.getOutputStream().write(cmd.getBytes());
@@ -193,7 +195,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
 
             // Closing one of the two sockets also closes the other
             //mServerSocketLocal.close();
-            managmentCommand("version 3\n");
+            managementCommand("version 3\n");
 
             while (true) {
 
@@ -216,8 +218,6 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
                 pendingInput += input;
 
                 pendingInput = processInput(pendingInput);
-
-
             }
         } catch (IOException e) {
             if (!e.getMessage().equals("socket closed") && !e.getMessage().equals("Connection reset by peer"))
@@ -240,14 +240,8 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             if (!result)
                 VpnStatus.logWarning("Could not protect VPN socket");
 
+            fdClose(fd);
 
-            //ParcelFileDescriptor pfd = ParcelFileDescriptor.fromFd(fdint);
-            //pfd.close();
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                fdCloseLollipop(fd);
-            } else {
-                NativeUtils.jniclose(fdint);
-            }
             return;
         } catch ( NoSuchMethodException | IllegalArgumentException | InvocationTargetException | IllegalAccessException | NullPointerException e) {
             VpnStatus.logException("Failed to retrieve fd from socket (" + fd + ")", e);
@@ -257,8 +251,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
 
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.LOLLIPOP)
-    private void fdCloseLollipop(FileDescriptor fd) {
+    private void fdClose(FileDescriptor fd) {
         try {
             Os.close(fd);
         } catch (Exception e) {
@@ -282,7 +275,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
     }
 
     private void processCommand(String command) {
-        //Log.i(TAG, "Line from managment" + command);
+        //Log.i(TAG, "Line from management" + command);
 
         if (command.startsWith(">") && command.contains(":")) {
             String[] parts = command.split(":", 2);
@@ -321,8 +314,11 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
                 case "INFOMSG":
                     processInfoMessage(argument);
                     break;
+                case "ACC":
+                    processAccMessage(argument);
+                    break;
                 default:
-                    VpnStatus.logWarning("MGMT: Got unrecognized command" + command);
+                    VpnStatus.logWarning("MGMT: Got unrecognized command (" + cmd +"):" + command);
                     Log.i(TAG, "Got unrecognized command" + command);
                     break;
             }
@@ -334,20 +330,31 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             if (fdtoprotect != null)
                 protectFileDescriptor(fdtoprotect);
         } else {
-            Log.i(TAG, "Got unrecognized line from managment" + command);
+            Log.i(TAG, "Got unrecognized line from management" + command);
             VpnStatus.logWarning("MGMT: Got unrecognized line from management:" + command);
         }
     }
 
     private void processInfoMessage(String info)
     {
-        if (info.startsWith("OPEN_URL:") || info.startsWith("CR_TEXT:"))
+        if (info.startsWith("OPEN_URL:") || info.startsWith("CR_TEXT:")
+            || info.startsWith("WEB_AUTH:"))
         {
             mOpenVPNService.trigger_sso(info);
         }
         else
         {
             VpnStatus.logDebug("Info message from server:" + info);
+        }
+    }
+
+    private void processAccMessage(String argument)
+    {
+        try {
+            @NotNull AccMessage acc = AppCustomControl.parseAccMessage(argument);
+            mOpenVPNService.receiveAccMessage(acc);
+        } catch (Exception e) {
+            VpnStatus.logException("Error parsing ACC message", e);
         }
     }
 
@@ -367,24 +374,13 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
 
         Log.d("OpenVPN", argument);
 
-        VpnStatus.LogLevel level;
-        switch (args[1]) {
-            case "I":
-                level = VpnStatus.LogLevel.INFO;
-                break;
-            case "W":
-                level = VpnStatus.LogLevel.WARNING;
-                break;
-            case "D":
-                level = VpnStatus.LogLevel.VERBOSE;
-                break;
-            case "F":
-                level = VpnStatus.LogLevel.ERROR;
-                break;
-            default:
-                level = VpnStatus.LogLevel.INFO;
-                break;
-        }
+        VpnStatus.LogLevel level = switch (args[1]) {
+            case "I" -> VpnStatus.LogLevel.INFO;
+            case "W" -> VpnStatus.LogLevel.WARNING;
+            case "D" -> VpnStatus.LogLevel.VERBOSE;
+            case "F" -> VpnStatus.LogLevel.ERROR;
+            default -> VpnStatus.LogLevel.INFO;
+        };
 
         int ovpnlevel = Integer.parseInt(args[2]) & 0x0F;
         String msg = args[3];
@@ -409,7 +405,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             if (waittime > 1)
                 VpnStatus.updateStateString("CONNECTRETRY", String.valueOf(waittime),
                         R.string.state_waitconnectretry, ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET);
-            mResumeHandler.postDelayed(mResumeHoldRunnable, waittime * 1000);
+            mResumeHandler.postDelayed(mResumeHoldRunnable, waittime * 1000L);
             if (waittime > 5)
                 VpnStatus.logInfo(R.string.state_waitconnectretry, String.valueOf(waittime));
             else
@@ -431,10 +427,10 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
         }
         mWaitingForRelease = false;
         mLastHoldRelease = System.currentTimeMillis();
-        managmentCommand("hold release\n");
-        managmentCommand("bytecount " + mBytecountInterval + "\n");
-        managmentCommand("state on\n");
-        //managmentCommand("log on all\n");
+        managementCommand("hold release\n");
+        managementCommand("bytecount " + mBytecountInterval + "\n");
+        managementCommand("state on\n");
+        //managementCommand("log on all\n");
     }
 
     public void releaseHold() {
@@ -452,8 +448,21 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
         String proxyname = null;
         boolean proxyUseAuth = false;
 
-        if (mProfile.mConnections.length > connectionEntryNumber) {
-            Connection connection = mProfile.mConnections[connectionEntryNumber];
+        Vector<Connection> activeConnections = new Vector<>();
+
+        if (mProfile != null && mProfile.mConnections != null)
+        {
+            for (Connection conn: mProfile.mConnections)
+            {
+                if (conn.mEnabled)
+                {
+                    activeConnections.add(conn);
+                }
+            }
+        }
+
+        if (activeConnections.size() > connectionEntryNumber) {
+            Connection connection = activeConnections.get(connectionEntryNumber);
             proxyType = connection.mProxyType;
             proxyname = connection.mProxyName;
             proxyport = connection.mProxyPort;
@@ -466,8 +475,8 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             VpnStatus.logError(String.format(Locale.ENGLISH, "OpenVPN is asking for a proxy of an unknown connection entry (%d)", connectionEntryNumber));
         }
 
-        // atuo detection of proxy
-        if (proxyType == Connection.ProxyType.NONE) {
+        // auto detection of proxy
+        if (proxyType == Connection.ProxyType.NONE && mProfile != null) {
             SocketAddress proxyaddr = ProxyDetection.detectProxy(mProfile);
             if (proxyaddr instanceof InetSocketAddress) {
                 InetSocketAddress isa = (InetSocketAddress) proxyaddr;
@@ -475,10 +484,8 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
                 proxyname = isa.getHostName();
                 proxyport = String.valueOf(isa.getPort());
                 proxyUseAuth = false;
-
             }
         }
-
 
         if (args.length >= 2 && proxyType == Connection.ProxyType.HTTP) {
             String proto = args[1];
@@ -488,18 +495,16 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             }
         }
 
-
         if (proxyType == Connection.ProxyType.ORBOT) {
             VpnStatus.updateStateString("WAIT_ORBOT", "Waiting for Orbot to start", R.string.state_waitorbot, ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET);
             OrbotHelper orbotHelper = OrbotHelper.get(mOpenVPNService);
-            if (!orbotHelper.checkTorReceier(mOpenVPNService))
+            if (!OrbotHelper.checkTorReceiver(mOpenVPNService))
                 VpnStatus.logError("Orbot does not seem to be installed!");
 
             mResumeHandler.postDelayed(orbotStatusTimeOutRunnable, ORBOT_TIMEOUT_MS);
             orbotHelper.addStatusCallback(mOpenVPNService, statusCallback);
 
             orbotHelper.sendOrbotStartAndStatusBroadcast();
-
         } else {
             sendProxyCMD(proxyType, proxyname, proxyport, proxyUseAuth);
         }
@@ -515,9 +520,9 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             String proxycmd = String.format(Locale.ENGLISH, "proxy %s %s %s%s\n",
                     proxyType == Connection.ProxyType.HTTP ? "HTTP" : "SOCKS",
                     proxyname, proxyport, pwstr);
-            managmentCommand(proxycmd);
+            managementCommand(proxycmd);
         } else {
-            managmentCommand("proxy NONE\n");
+            managementCommand("proxy NONE\n");
         }
     }
 
@@ -561,7 +566,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
                 mOpenVPNService.addDNS(extra);
                 break;
             case "DNSDOMAIN":
-                mOpenVPNService.setDomain(extra);
+                mOpenVPNService.addSearchDomain(extra);
                 break;
             case "ROUTE": {
                 String[] routeparts = extra.split(" ");
@@ -612,23 +617,25 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
                 // This not nice or anything but setFileDescriptors accepts only FilDescriptor class :(
 
                 break;
+            case "HTTPPROXY":
+                String[] httpproxy = extra.split(" ");
+                if (httpproxy.length == 2) {
+                    mOpenVPNService.addHttpProxy(httpproxy[0], Integer.parseInt(httpproxy[1]));
+                } else {
+                    VpnStatus.logError("Unrecognized HTTPPROXY cmd: " + Arrays.toString(httpproxy) + " | " + argument);
+                }
+                break;
             default:
                 Log.e(TAG, "Unknown needok command " + argument);
                 return;
         }
 
         String cmd = String.format("needok '%s' %s\n", needed, status);
-        managmentCommand(cmd);
+        managementCommand(cmd);
     }
 
-    private boolean sendTunFD(String needed, String extra) {
-        if (!extra.equals("tun")) {
-            // We only support tun
-            VpnStatus.logError(String.format("Device type %s requested, but only tun is possible with the Android API, sorry!", extra));
 
-            return false;
-        }
-        ParcelFileDescriptor pfd = mOpenVPNService.openTun();
+    private boolean sendCommandWithFd(String cmd, ParcelFileDescriptor pfd) {
         if (pfd == null)
             return false;
 
@@ -641,26 +648,38 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             setInt.invoke(fdtosend, fdint);
 
             FileDescriptor[] fds = {fdtosend};
-            mSocket.setFileDescriptorsForSend(fds);
 
             // Trigger a send so we can close the fd on our side of the channel
             // The API documentation fails to mention that it will not reset the file descriptor to
             // be send and will happily send the file descriptor on every write ...
-            String cmd = String.format("needok '%s' %s\n", needed, "ok");
-            managmentCommand(cmd);
+            mSocket.setFileDescriptorsForSend(fds);
+
+            managementCommand(cmd);
 
             // Set the FileDescriptor to null to stop this mad behavior
             mSocket.setFileDescriptorsForSend(null);
-
             pfd.close();
 
-            return true;
-        } catch (NoSuchMethodException | IllegalArgumentException | InvocationTargetException |
-                IOException | IllegalAccessException exp) {
-            VpnStatus.logException("Could not send fd over socket", exp);
-        }
 
-        return false;
+        } catch (InvocationTargetException | NoSuchMethodException | IllegalAccessException |
+                 IOException exp) {
+            VpnStatus.logException("Could not send fd over socket", exp);
+            return false;
+        }
+        return true;
+    }
+
+    private boolean sendTunFD(String needed, String extra) {
+        if (!extra.equals("tun")) {
+            // We only support tun
+            VpnStatus.logError(String.format("Device type %s requested, but only tun is possible with the Android API, sorry!", extra));
+
+            return false;
+        }
+        ParcelFileDescriptor pfd = mOpenVPNService.openTun();
+
+        String cmd = String.format("needok '%s' %s\n", needed, "ok");
+        return sendCommandWithFd(cmd, pfd);
     }
 
     private void processPWCommand(String argument) {
@@ -679,7 +698,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
             int p2 = argument.indexOf('\'', p1 + 1);
             needed = argument.substring(p1 + 1, p2);
             if (argument.startsWith("Verification Failed")) {
-                proccessPWFailed(needed, argument.substring(p2 + 1));
+                processPWFailed(needed, argument.substring(p2 + 1));
                 return;
             }
         } catch (StringIndexOutOfBoundsException sioob) {
@@ -690,26 +709,30 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
         String pw = null;
         String username = null;
 
-        if (needed.equals("Private Key")) {
-            pw = mProfile.getPasswordPrivateKey();
-        } else if (needed.equals("Auth")) {
-            pw = mProfile.getPasswordAuth();
-            username = mProfile.mUsername;
+        switch (needed) {
+            case "Private Key":
+                pw = mProfile.getPasswordPrivateKey();
+                break;
+            case "Auth":
+                pw = mProfile.getPasswordAuth();
+                username = mProfile.mUsername;
 
-        } else if (needed.equals("HTTP Proxy")) {
-            if( mCurrentProxyConnection != null) {
-                pw = mCurrentProxyConnection.mProxyAuthPassword;
-                username = mCurrentProxyConnection.mProxyAuthUser;
-            }
+                break;
+            case "HTTP Proxy":
+                if (mCurrentProxyConnection != null) {
+                    pw = mCurrentProxyConnection.mProxyAuthPassword;
+                    username = mCurrentProxyConnection.mProxyAuthUser;
+                }
+                break;
         }
         if (pw != null) {
             if (username !=null) {
                 String usercmd = String.format("username '%s' %s\n",
                         needed, VpnProfile.openVpnEscape(username));
-                managmentCommand(usercmd);
+                managementCommand(usercmd);
             }
             String cmd = String.format("password '%s' %s\n", needed, VpnProfile.openVpnEscape(pw));
-            managmentCommand(cmd);
+            managementCommand(cmd);
         } else {
             mOpenVPNService.requestInputFromUser(R.string.password, needed);
             VpnStatus.logError(String.format("Openvpn requires Authentication type '%s' but no password/key information available", needed));
@@ -717,7 +740,7 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
 
     }
 
-    private void proccessPWFailed(String needed, String args) {
+    private void processPWFailed(String needed, String args) {
         VpnStatus.updateStateString("AUTH_FAILED", needed + args, R.string.state_auth_failed, ConnectionStatus.LEVEL_AUTH_FAILED);
     }
 
@@ -726,9 +749,9 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
         if (mWaitingForRelease)
             releaseHold();
         else if (samenetwork)
-            managmentCommand("network-change samenetwork\n");
+            managementCommand("network-change samenetwork\n");
         else
-            managmentCommand("network-change\n");
+            managementCommand("network-change\n");
     }
 
     @Override
@@ -738,13 +761,57 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
 
     @Override
     public void sendCRResponse(String response) {
-        managmentCommand("cr-response "  + response + "\n");
+        managementCommand("cr-response "  + response + "\n");
+    }
+
+    @Override
+    public void sendAccMessage(AccMessage accMessage)
+    {
+        byte[] rawMessage = accMessage.getMessage();
+        boolean needBase64 = false;
+
+        /* check if the message has characters that require base64 */
+        for (byte b:rawMessage)
+        {
+            if (b < 32 || b > 126) {
+                needBase64 = true;
+                break;
+            }
+        }
+
+        int fragmentLength = maxAccMessageSize;
+
+        if (needBase64)
+        {
+            /* include base64 overhead */
+            fragmentLength = maxAccMessageSize * 8 /6;
+        }
+
+        for (int i = 0; i < rawMessage.length; i += fragmentLength)
+        {
+            byte[] msg_slice = Arrays.copyOfRange(rawMessage, i, Math.min(i + fragmentLength, rawMessage.length));
+
+
+            String msgpart;
+            String flags = "";
+            if (needBase64) {
+                msgpart = Base64.getEncoder().encodeToString(msg_slice);
+                flags = "6";
+            }
+            else {
+                msgpart = new String(msg_slice);
+                flags = "A";
+            }
+
+            String cmd = String.format(Locale.US, "acc-msg\n%s\n%s\n%s\nEND\n", accMessage.getProtocol(), flags, msgpart);
+            managementCommand(cmd);
+        }
     }
 
     public void signalusr1() {
         mResumeHandler.removeCallbacks(mResumeHoldRunnable);
         if (!mWaitingForRelease)
-            managmentCommand("signal SIGUSR1\n");
+            managementCommand("signal SIGUSR1\n");
         else
             // If signalusr1 is called update the state string
             // if there is another for stopping
@@ -760,19 +827,41 @@ public class OpenVpnManagementThread implements Runnable, OpenVPNManagement {
 
         String[] arguments = argument.split(",");
 
-        boolean pkcs1padding = arguments[1].equals("RSA_PKCS1_PADDING");
-        String signed_string = mProfile.getSignedData(mOpenVPNService, arguments[0], pkcs1padding);
+        // NC9t8IkYrjAQcCzc85zN0H5TvwfAUDwYkR4j2ga6fGw=,RSA_PKCS1_PSS_PADDING,hashalg=SHA256,saltlen=digest
+
+
+        SignaturePadding padding = SignaturePadding.NO_PADDING;
+        String saltlen="";
+        String hashalg="";
+        boolean needsDigest = false;
+
+        for (int i=1;i < arguments.length;i++) {
+            String arg = arguments[i];
+            if(arg.equals("RSA_PKCS1_PADDING"))
+                padding = SignaturePadding.RSA_PKCS1_PADDING;
+            else if (arg.equals("RSA_PKCS1_PSS_PADDING"))
+                padding = SignaturePadding.RSA_PKCS1_PSS_PADDING;
+            else if (arg.startsWith("saltlen="))
+                saltlen= arg.substring(8);
+            else if (arg.startsWith("hashalg="))
+                hashalg = arg.substring(8);
+            else if (arg.equals("data=message"))
+                needsDigest = true;
+        }
+
+        String signed_string = mProfile.getSignedData(mOpenVPNService, arguments[0], padding, saltlen, hashalg, needsDigest);
 
         if (signed_string == null) {
-            managmentCommand("pk-sig\n");
-            managmentCommand("\nEND\n");
+            managementCommand("pk-sig\n");
+            managementCommand("\nEND\n");
             stopOpenVPN();
             return;
         }
-        managmentCommand("pk-sig\n");
-        managmentCommand(signed_string);
-        managmentCommand("\nEND\n");
+        managementCommand("pk-sig\n");
+        managementCommand(signed_string);
+        managementCommand("\nEND\n");
     }
+
 
     @Override
     public void pause(pauseReason reason) {

@@ -17,8 +17,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -26,7 +27,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,9 +35,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hotmail.shaundalco.opencloak.MainViewModel
 import com.hotmail.shaundalco.opencloak.PendingImport
 import com.hotmail.shaundalco.opencloak.vpn.VpnController
@@ -47,9 +46,9 @@ private enum class Screen { Home, Servers, Settings, Log }
 @Composable
 fun OpenCloakApp(model: MainViewModel) {
     val context = LocalContext.current
-    val app by model.state.collectAsState()
-    val vpn by VpnController.state.collectAsState()
-    val traffic by VpnController.traffic.collectAsState()
+    val app by model.state.collectAsStateWithLifecycle()
+    val vpn by VpnController.state.collectAsStateWithLifecycle()
+    val traffic by VpnController.traffic.collectAsStateWithLifecycle()
 
     var screen by rememberSaveable { mutableStateOf(Screen.Home) }
     var showNotice by rememberSaveable { mutableStateOf(false) }
@@ -181,7 +180,7 @@ private fun PublicServerNotice(onAccept: () -> Unit, onDismiss: () -> Unit) {
 @Composable
 private fun LoginDialog(file: PendingImport, onSave: (String, String) -> Unit, onDismiss: () -> Unit) {
     var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    val password = rememberTextFieldState()
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Log in to ${file.name}") },
@@ -189,18 +188,11 @@ private fun LoginDialog(file: PendingImport, onSave: (String, String) -> Unit, o
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text("This server needs the username and password from your VPN provider.")
                 OutlinedTextField(username, { username = it }, label = { Text("Username") }, singleLine = true)
-                OutlinedTextField(
-                    password,
-                    { password = it },
-                    label = { Text("Password") },
-                    singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                )
+                OutlinedSecureTextField(password, label = { Text("Password") })
             }
         },
         confirmButton = {
-            TextButton({ onSave(username, password) }, enabled = username.isNotBlank() && password.isNotEmpty()) {
+            TextButton({ onSave(username, password.text.toString()) }, enabled = username.isNotBlank() && password.text.isNotEmpty()) {
                 Text("Save config")
             }
         },
