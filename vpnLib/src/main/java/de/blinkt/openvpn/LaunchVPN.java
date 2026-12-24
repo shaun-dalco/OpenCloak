@@ -142,6 +142,7 @@ public class LaunchVPN extends Activity {
         mhideLog = intent.getBooleanExtra(EXTRA_HIDELOG, false);
 
         VpnProfile profileToConnect = ProfileManager.get(this, shortcutUUID);
+        // OpenCloak: no check of the calling app, because this activity is not exported
         if (shortcutName != null && profileToConnect == null) {
             profileToConnect = ProfileManager.getInstance(this).getProfileByName(shortcutName);
         }
