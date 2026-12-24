@@ -20,7 +20,7 @@ interface IServiceStatus {
         void unregisterStatusCallback(in IStatusCallbacks cb);
 
         /**
-         * Returns the last connedcted VPN
+         * Returns the last connected VPN
          */
         String getLastConnectedVPN();
 
@@ -33,4 +33,10 @@ interface IServiceStatus {
        * Gets the traffic history
        */
        TrafficHistory getTrafficHistory();
+
+       /**
+       * Trigger reloading of a saved profile
+       */
+       oneway void notifyProfileVersionChanged(in String uuid,in int version);
+
 }

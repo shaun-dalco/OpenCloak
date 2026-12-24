@@ -5,30 +5,31 @@
 
 package de.blinkt.openvpn.core;
 
-import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Message;
 
+import androidx.annotation.StringRes;
+
 import java.io.File;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.LinkedList;
+import java.util.ListIterator;
 import java.util.Locale;
 import java.util.Vector;
 
 import de.blinkt.openvpn.R;
 
 public class VpnStatus {
-
-
     private static final LinkedList<LogItem> logbuffer;
 
-    private static Vector<LogListener> logListener;
-    private static Vector<StateListener> stateListener;
-    private static Vector<ByteCountListener> byteCountListener;
+    private static final Vector<LogListener> logListener;
+    private static final Vector<StateListener> stateListener;
+    private static final Vector<ByteCountListener> byteCountListener;
+    private static final Vector<ProfileNotifyListener> profileListener;
 
     private static String mLaststatemsg = "";
 
@@ -48,7 +49,7 @@ public class VpnStatus {
     public static TrafficHistory trafficHistory;
 
 
-    public static void logException(LogLevel ll, String context, Exception e) {
+    public static void logException(LogLevel ll, String context, Throwable e) {
         StringWriter sw = new StringWriter();
         e.printStackTrace(new PrintWriter(sw));
         LogItem li;
@@ -60,11 +61,11 @@ public class VpnStatus {
         newLogItem(li);
     }
 
-    public static void logException(Exception e) {
+    public static void logException(Throwable e) {
         logException(LogLevel.ERROR, null, e);
     }
 
-    public static void logException(String context, Exception e) {
+    public static void logException(String context, Throwable e) {
         logException(LogLevel.ERROR, context, e);
     }
 
@@ -75,9 +76,16 @@ public class VpnStatus {
     }
 
     public static String getLastCleanLogMessage(Context c) {
+        return getLastCleanLogMessage(c, false);
+    }
+
+    public static String getLastCleanLogMessage(Context c, boolean shortversion) {
         String message = mLaststatemsg;
         switch (mLastLevel) {
             case LEVEL_CONNECTED:
+                if (shortversion)
+                    return c.getString(R.string.state_connected);
+
                 String[] parts = mLaststatemsg.split(",");
                 /*
                    (a) the integer unix date/time,
@@ -135,7 +143,7 @@ public class VpnStatus {
             mLogFileHandler.sendEmptyMessage(LogFileHandler.FLUSH_TO_DISK);
     }
 
-    public static void setConnectedVPNProfile(String uuid) {
+    public synchronized static void setConnectedVPNProfile(String uuid) {
         mLastConnectedVPNUUID = uuid;
         for (StateListener sl: stateListener)
             sl.setConnectedVPN(uuid);
@@ -150,7 +158,6 @@ public class VpnStatus {
     public static void setTrafficHistory(TrafficHistory trafficHistory) {
         VpnStatus.trafficHistory = trafficHistory;
     }
-
 
     public enum LogLevel {
         INFO(2),
@@ -189,10 +196,11 @@ public class VpnStatus {
     }
 
     // keytool -printcert -jarfile de.blinkt.openvpn_85.apk
-    static final byte[] officalkey = {-58, -42, -44, -106, 90, -88, -87, -88, -52, -124, 84, 117, 66, 79, -112, -111, -46, 86, -37, 109};
-    static final byte[] officaldebugkey = {-99, -69, 45, 71, 114, -116, 82, 66, -99, -122, 50, -70, -56, -111, 98, -35, -65, 105, 82, 43};
+    static final byte[] officialkey = {-58, -42, -44, -106, 90, -88, -87, -88, -52, -124, 84, 117, 66, 79, -112, -111, -46, 86, -37, 109};
+    static final byte[] officialdebugkey = {-99, -69, 45, 71, 114, -116, 82, 66, -99, -122, 50, -70, -56, -111, 98, -35, -65, 105, 82, 43};
     static final byte[] amazonkey = {-116, -115, -118, -89, -116, -112, 120, 55, 79, -8, -119, -23, 106, -114, -85, -56, -4, 105, 26, -57};
     static final byte[] fdroidkey = {-92, 111, -42, -46, 123, -96, -60, 79, -27, -31, 49, 103, 11, -54, -68, -27, 17, 2, 121, 104};
+    static final byte[] officialO2Key = {-50, -119, -11, 121, 121, 122, -115, 84, 90, -122, 27, -117, -14, 60, 54, 127, 41, -45, 27, 55, -14, 90, 31, 72, -26, -85, -85, 67, 35, 54, 100, 42};
 
 
     private static ConnectionStatus mLastLevel = ConnectionStatus.LEVEL_NOTCONNECTED;
@@ -205,6 +213,7 @@ public class VpnStatus {
         stateListener = new Vector<>();
         byteCountListener = new Vector<>();
         trafficHistory = new TrafficHistory();
+        profileListener = new Vector<>();
 
         logInformation();
 
@@ -217,8 +226,11 @@ public class VpnStatus {
 
     public interface StateListener {
         void updateState(String state, String logmessage, int localizedResId, ConnectionStatus level, Intent Intent);
-
         void setConnectedVPN(String uuid);
+    }
+
+    public interface ProfileNotifyListener {
+        void notifyProfileVersionChanged(String uuid, int version, boolean changedInThisProcess);
     }
 
     public interface ByteCountListener {
@@ -241,7 +253,7 @@ public class VpnStatus {
         String nativeAPI;
         try {
             nativeAPI = NativeUtils.getNativeAPI();
-        } catch (UnsatisfiedLinkError ignore) {
+        } catch (UnsatisfiedLinkError|NoClassDefFoundError ignore) {
             nativeAPI = "error";
         }
 
@@ -276,37 +288,31 @@ public class VpnStatus {
         }
     }
 
+    public synchronized static void addProfileStateListener(ProfileNotifyListener pl) {
+        profileListener.add(pl);
+    }
+
+    public synchronized static void removeProfileStateListener(ProfileNotifyListener pl) {
+        profileListener.remove(pl);
+    }
+
     private static int getLocalizedState(String state) {
-        switch (state) {
-            case "CONNECTING":
-                return R.string.state_connecting;
-            case "WAIT":
-                return R.string.state_wait;
-            case "AUTH":
-                return R.string.state_auth;
-            case "GET_CONFIG":
-                return R.string.state_get_config;
-            case "ASSIGN_IP":
-                return R.string.state_assign_ip;
-            case "ADD_ROUTES":
-                return R.string.state_add_routes;
-            case "CONNECTED":
-                return R.string.state_connected;
-            case "DISCONNECTED":
-                return R.string.state_disconnected;
-            case "RECONNECTING":
-                return R.string.state_reconnecting;
-            case "EXITING":
-                return R.string.state_exiting;
-            case "RESOLVE":
-                return R.string.state_resolve;
-            case "TCP_CONNECT":
-                return R.string.state_tcp_connect;
-            case "AUTH_PENDING":
-                return R.string.state_auth_pending;
-            default:
-                return R.string.unknown_state;
-        }
+        return switch (state) {
+            case "CONNECTING" -> R.string.state_connecting;
+            case "WAIT" -> R.string.state_wait;
+            case "AUTH" -> R.string.state_auth;
+            case "GET_CONFIG" -> R.string.state_get_config;
+            case "ASSIGN_IP" -> R.string.state_assign_ip;
+            case "ADD_ROUTES" -> R.string.state_add_routes;
+            case "CONNECTED" -> R.string.state_connected;
+            case "DISCONNECTED" -> R.string.state_disconnected;
+            case "RECONNECTING" -> R.string.state_reconnecting;
+            case "EXITING" -> R.string.state_exiting;
+            case "RESOLVE" -> R.string.state_resolve;
+            case "TCP_CONNECT" -> R.string.state_tcp_connect;
+            case "AUTH_PENDING" -> R.string.state_auth_pending;
+            default -> R.string.unknown_state;
+        };
 
     }
 
@@ -326,12 +332,12 @@ public class VpnStatus {
     }
 
     private static ConnectionStatus getLevel(String state) {
-        String[] noreplyet = {"CONNECTING", "WAIT", "RECONNECTING", "RESOLVE", "TCP_CONNECT"};
+        String[] noreplyyet = {"CONNECTING", "WAIT", "RECONNECTING", "RESOLVE", "TCP_CONNECT"};
         String[] reply = {"AUTH", "GET_CONFIG", "ASSIGN_IP", "ADD_ROUTES", "AUTH_PENDING"};
         String[] connected = {"CONNECTED"};
         String[] notconnected = {"DISCONNECTED", "EXITING"};
 
-        for (String x : noreplyet)
+        for (String x : noreplyyet)
             if (state.equals(x))
                 return ConnectionStatus.LEVEL_CONNECTING_NO_SERVER_REPLY_YET;
 
@@ -381,7 +387,7 @@ public class VpnStatus {
     }
 
     public synchronized static void updateStateString(String state, String msg, int resid, ConnectionStatus level, Intent intent) {
-        // Workound for OpenVPN doing AUTH and wait and being connected
+        // Workaround for OpenVPN doing AUTH and wait and being connected
         // Simply ignore these state
         if (mLastLevel == ConnectionStatus.LEVEL_CONNECTED &&
                 (state.equals("WAIT") || state.equals("AUTH"))) {
@@ -410,24 +416,32 @@ public class VpnStatus {
         newLogItem(new LogItem(LogLevel.DEBUG, message));
     }
 
-    public static void logInfo(int resourceId, Object... args) {
+    public static void logInfo(@StringRes int resourceId, Object... args) {
         newLogItem(new LogItem(LogLevel.INFO, resourceId, args));
     }
 
-    public static void logDebug(int resourceId, Object... args) {
+    public static void logDebug(@StringRes int resourceId, Object... args) {
         newLogItem(new LogItem(LogLevel.DEBUG, resourceId, args));
     }
 
     static void newLogItem(LogItem logItem) {
-        newLogItem(logItem, false);
+        newLogItem(logItem, false, false);
     }
 
+    public static void newLogItemIfUnique(LogItem li) {
+        newLogItem(li, false, true);
+    }
 
-    synchronized static void newLogItem(LogItem logItem, boolean cachedLine) {
+    public static void newLogItem(LogItem logItem, boolean cachedLine)
+    {
+        newLogItem(logItem, cachedLine, false);
+    }
+
+    synchronized static void newLogItem(LogItem logItem, boolean cachedLine, boolean enforceUnique) {
         if (cachedLine) {
             logbuffer.addFirst(logItem);
         } else {
-            logbuffer.addLast(logItem);
+            insertLogItemByLogTime(logItem, enforceUnique);
             if (mLogFileHandler != null) {
                 Message m = mLogFileHandler.obtainMessage(LogFileHandler.LOG_MESSAGE, logItem);
                 mLogFileHandler.sendMessage(m);
@@ -446,13 +460,41 @@ public class VpnStatus {
         }
     }
 
+    private static void insertLogItemByLogTime(LogItem logItem, boolean enforceUnique) {
+        /* Shortcut for the shortcut that it should be added at the
+         * end to avoid traversing the list
+         */
+        if (!logbuffer.isEmpty() && logbuffer.getLast().getLogtime() <= logItem.getLogtime())
+        {
+            logbuffer.addLast(logItem);
+            return;
+        }
+
+        ListIterator<LogItem> itr = logbuffer.listIterator();
+        long newItemLogTime = logItem.getLogtime();
+        while(itr.hasNext()) {
+            LogItem laterLogItem = itr.next();
+            if (enforceUnique && laterLogItem.equals(logItem))
+                /* Identical object found, ignore new item */
+                return;
+
+            if (laterLogItem.getLogtime() > newItemLogTime) {
+                itr.previous();
+                itr.add(logItem);
+                return;
+            }
+        }
+        /* no hasNext, add at the end */
+        itr.add(logItem);
+    }
+
 
     public static void logError(String msg) {
         newLogItem(new LogItem(LogLevel.ERROR, msg));
 
     }
 
-    public static void logWarning(int resourceId, Object... args) {
+    public static void logWarning(@StringRes int resourceId, Object... args) {
         newLogItem(new LogItem(LogLevel.WARNING, resourceId, args));
     }
 
@@ -461,19 +503,28 @@ public class VpnStatus {
     }
 
 
-    public static void logError(int resourceId) {
+    public static void logError(@StringRes int resourceId) {
         newLogItem(new LogItem(LogLevel.ERROR, resourceId));
     }
 
-    public static void logError(int resourceId, Object... args) {
+    public static void logError(@StringRes int resourceId, Object... args) {
         newLogItem(new LogItem(LogLevel.ERROR, resourceId, args));
     }
 
     public static void logMessageOpenVPN(LogLevel level, int ovpnlevel, String message) {
+        /* Check for the weak md when we have a message from OpenVPN */
         newLogItem(new LogItem(level, ovpnlevel, message));
-
     }
 
+
+    public static void addExtraHints(String msg) {
+        if ((msg.endsWith("md too weak") && msg.startsWith("OpenSSL: error")) || msg.contains("error:140AB18E")
+                || msg.contains("SSL_CA_MD_TOO_WEAK") || (msg.contains("ca md too weak")))
+            logError("OpenSSL reported a certificate with a weak hash, please see the in app FAQ about weak hashes.");
+        if ((msg.contains("digital envelope routines::unsupported")))
+            logError("The encryption method of your private keys/pkcs12 might be outdated and you probably need to enable " +
+                    "the OpenSSL legacy provider to be able to use this profile.");
+    }
 
     public static synchronized void updateByteCount(long in, long out) {
         TrafficHistory.LastDiff diff = trafficHistory.add(in, out);
@@ -482,4 +533,13 @@ public class VpnStatus {
             bcl.updateByteCount(in, out, diff.getDiffIn(), diff.getDiffOut());
         }
     }
+
+    public static synchronized void notifyProfileVersionChanged(String uuid, int version, boolean changedInThisProcess)
+    {
+        for(ProfileNotifyListener pl:profileListener)
+        {
+            pl.notifyProfileVersionChanged(uuid, version, changedInThisProcess);
+        }
+    }
+
 }

@@ -76,9 +76,10 @@ public class ConfigParser {
             "route-gateway",
             "route-metric",
             "route-method",
-            "status",
             "script-security",
+            "socket-flags",
             "show-net-up",
+            "status",
             "suppress-timestamps",
             "tap-sleep",
             "tmp-dir",
@@ -130,7 +131,7 @@ public class ConfigParser {
     private HashMap<String, Vector<String>> meta = new HashMap<String, Vector<String>>();
     private String auth_user_pass_file;
 
-    static public void useEmbbedUserAuth(VpnProfile np, String inlinedata) {
+    static public void useEmbedUserAuth(VpnProfile np, String inlinedata) {
         String data = VpnProfile.getEmbeddedContent(inlinedata);
         String[] parts = data.split("\n");
         if (parts.length >= 2) {
@@ -139,7 +140,7 @@ public class ConfigParser {
         }
     }
 
-    static public void useEmbbedHttpAuth(Connection c, String inlinedata) {
+    static public void useEmbedHttpAuth(Connection c, String inlinedata) {
         String data = VpnProfile.getEmbeddedContent(inlinedata);
         String[] parts = data.split("\n");
         if (parts.length >= 2) {
@@ -251,7 +252,7 @@ public class ConfigParser {
 
     private boolean space(char c) {
         // I really hope nobody is using zero bytes inside his/her config file
-        // to sperate parameter but here we go:
+        // to separate parameter but here we go:
         return Character.isWhitespace(c) || c == '\0';
 
     }
@@ -279,7 +280,7 @@ public class ConfigParser {
             else
                 in = '\0';
 
-            if (!backslash && in == '\\' && state != linestate.readin_single_quote) {
+            if (!backslash && in == '\\' && state != linestate.reading_single_quote) {
                 backslash = true;
             } else {
                 if (state == linestate.initial) {
@@ -289,7 +290,7 @@ public class ConfigParser {
                         if (!backslash && in == '\"')
                             state = linestate.reading_quoted;
                         else if (!backslash && in == '\'')
-                            state = linestate.readin_single_quote;
+                            state = linestate.reading_single_quote;
                         else {
                             out = in;
                             state = linestate.reading_unquoted;
@@ -305,7 +306,7 @@ public class ConfigParser {
                         state = linestate.done;
                     else
                         out = in;
-                } else if (state == linestate.readin_single_quote) {
+                } else if (state == linestate.reading_single_quote) {
                     if (in == '\'')
                         state = linestate.done;
                     else
@@ -471,7 +472,7 @@ public class ConfigParser {
             }
             // Ignore mtu argument of OpenVPN3 and report error otherwise
             if (mssfix.size() >= 3 && !(mssfix.get(2).equals("mtu"))) {
-                throw new ConfigParseError("Second argument to --mssfix unkonwn");
+                throw new ConfigParseError("Second argument to --mssfix unknown");
             }
         }
 
@@ -503,8 +504,10 @@ public class ConfigParser {
                     np.mSearchDomain = dhcpoption.get(2);
                 } else if (type.equals("DNS")) {
                     np.mOverrideDNS = true;
-                    if (np.mDNS1.equals(VpnProfile.DEFAULT_DNS1))
+                    if (np.mDNS1.equals(VpnProfile.DEFAULT_DNS1)) {
                         np.mDNS1 = arg;
+                        np.mDNS2 = "";
+                    }
                     else
                         np.mDNS2 = arg;
                 }
@@ -517,7 +520,7 @@ public class ConfigParser {
                 CIDRIP cidr = new CIDRIP(ifconfig.get(1), ifconfig.get(2));
                 np.mIPv4Address = cidr.toString();
             } catch (NumberFormatException nfe) {
-                throw new ConfigParseError("Could not pase ifconfig IP address: " + nfe.getLocalizedMessage());
+                throw new ConfigParseError("Could not parse ifconfig IP address: " + nfe.getLocalizedMessage());
             }
 
         }
@@ -531,9 +534,65 @@ public class ConfigParser {
         if (getOption("comp-lzo", 0, 1) != null)
             np.mUseLzo = true;
 
+        Vector<String> ncp_ciphers = getOption("ncp-ciphers", 1, 1);
+        Vector<String> data_ciphers = getOption("data-ciphers", 1, 1);
         Vector<String> cipher = getOption("cipher", 1, 1);
+
         if (cipher != null)
             np.mCipher = cipher.get(1);
+
+        if (data_ciphers != null)
+        {
+            np.mDataCiphers = data_ciphers.get(1);
+        }
+        else if (ncp_ciphers != null)
+        {
+            np.mDataCiphers = ncp_ciphers.get(1);
+        }
+        Vector<String> tls_cert_profile = getOption("tls-cert-profile", 1, 1);
+        if (tls_cert_profile != null)
+        {
+            String profile = tls_cert_profile.get(1);
+            for (String choice : new String[]{"insecure", "preferred", "legacy", "suiteb"}) {
+                if (choice.equals(profile)) {
+                    np.mTlSCertProfile = profile;
+                    break;
+                }
+            }
+            if (!profile.equals(np.mTlSCertProfile))
+            {
+                throw new ConfigParseError("Invalid tls-cert-profile '" + profile + "'");
+            }
+        }
+
+        Vector<String> provider = getOption("provider", 1, 9);
+        if (provider != null)
+        {
+            String providers = provider.get(1).toLowerCase(Locale.ROOT);
+            if (providers.equals("legacy:default") || providers.equals("default:legacy"))
+                np.mUseLegacyProvider = true;
+
+            for (String prov:provider)
+            {
+                if ("legacy".equals(prov.toLowerCase(Locale.ROOT)))
+                {
+                    np.mUseLegacyProvider = true;
+                }
+            }
+        }
+
+
+        Vector<String> compatmode = getOption("compat-mode", 1, 1);
+        if (compatmode != null)
+        {
+            Scanner versionScanner = new Scanner(compatmode.get(1));
+            versionScanner.useDelimiter("\\.");
+            int major = versionScanner.nextInt();
+            int minor = versionScanner.nextInt();
+            int patch = versionScanner.nextInt();
+
+            np.mCompatMode = major * 10000 + minor * 100 + patch;
+        }
 
         Vector<String> auth = getOption("auth", 1, 1);
         if (auth != null)
@@ -544,6 +603,20 @@ public class ConfigParser {
         if (ca != null) {
             np.mCaFilename = ca.get(1);
         }
+
+        Vector<Vector<String>> peerfp = getAllOption("peer-fingerprint", 1, 1);
+        if (peerfp != null)
+        {
+            np.mCheckPeerFingerprint = true;
+            for (Vector<String> fp: peerfp)
+            {
+                if (fp.get(1).startsWith(VpnProfile.INLINE_TAG))
+                    np.mPeerFingerPrints+=fp.get(1).substring(VpnProfile.INLINE_TAG.length()) + "\n";
+                else
+                    np.mPeerFingerPrints+=fp.get(1) + "\n";
+            }
+        }
+
 
         Vector<String> cert = getOption("cert", 1, 1);
         if (cert != null) {
@@ -653,7 +726,7 @@ public class ConfigParser {
                 if (!authuser.get(1).startsWith(VpnProfile.INLINE_TAG))
                     auth_user_pass_file = authuser.get(1);
                 np.mUsername = null;
-                useEmbbedUserAuth(np, authuser.get(1));
+                useEmbedUserAuth(np, authuser.get(1));
             }
         }
 
@@ -664,7 +737,7 @@ public class ConfigParser {
             else if (authretry.get(1).equals("nointeract"))
                 np.mAuthRetry = VpnProfile.AUTH_RETRY_NOINTERACT;
             else if (authretry.get(1).equals("interact"))
-                np.mAuthRetry = VpnProfile.AUTH_RETRY_NOINTERACT;
+                np.mAuthRetry = VpnProfile.AUTH_RETRY_INTERACT;
             else
                 throw new ConfigParseError("Unknown parameter to auth-retry: " + authretry.get(2));
         }
@@ -820,7 +893,7 @@ public class ConfigParser {
 
         Vector<String> httpproxyauthhttp = getOption("http-proxy-user-pass", 1, 1);
         if (httpproxyauthhttp != null)
-            useEmbbedHttpAuth(conn, httpproxyauthhttp.get(1));
+            useEmbedHttpAuth(conn, httpproxyauthhttp.get(1));
 
 
         // Parse remote config
@@ -960,12 +1033,27 @@ public class ConfigParser {
 
     //! Generate options for custom options
     private String getOptionStrings(Vector<Vector<String>> option) {
+        /* Options are getting inlined in the custom options */
+        Vector<String> inlineOptionsNames = new Vector<>();
+        inlineOptionsNames.add("extra-certs");
+        inlineOptionsNames.add("tls-crypt");   // for connections
+        inlineOptionsNames.add("tls-crypt-v2");
+        inlineOptionsNames.add("tls-auth");
+        inlineOptionsNames.add("http-proxy-user-pass");
+
         String custom = "";
         for (Vector<String> optionsline : option) {
             if (!ignoreThisOption(optionsline)) {
                 // Check if option had been inlined and inline again
-                if (optionsline.size() == 2 &&
-                        "extra-certs".equals(optionsline.get(0))) {
+                boolean inlineOption = false;
+
+                for (String  optionName: inlineOptionsNames)
+                {
+                    if (optionName.equals(optionsline.get(0)))
+                        inlineOption = true;
+                }
+
+                if (optionsline.size() == 2 &&inlineOption) {
                     custom += VpnProfile.insertFileData(optionsline.get(0), optionsline.get(1));
                 } else {
                     for (String arg : optionsline)
@@ -1009,7 +1097,7 @@ public class ConfigParser {
 
     enum linestate {
         initial,
-        readin_single_quote, reading_quoted, reading_unquoted, done
+        reading_single_quote, reading_quoted, reading_unquoted, done
     }
 
     public static class ConfigParseError extends Exception {
