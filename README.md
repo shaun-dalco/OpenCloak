@@ -19,6 +19,8 @@ Runs on Android 8 (API 26) and later, and targets Android 17 (API 37). Built wit
 
 ## Installation
 
+To just use the app, download the APK from the [latest release](https://github.com/shaun-dalco/OpenCloak/releases/latest) and open it on your phone. To build it yourself, follow the steps below.
+
 ### Prerequisites
 - Android device or emulator (API 26+)
 - Android Studio (latest version)
@@ -32,6 +34,16 @@ Runs on Android 8 (API 26) and later, and targets Android 17 (API 37). Built wit
    ```
 2. Open the project in Android Studio, or run `./gradlew :app:assembleDebug`.
 3. Run the app on an emulator or a physical device.
+
+### Building a release
+
+Releases are signed with a private key that is not in this repository. Put the key's details in a properties file outside the repository, next to the keystore, with `storeFile` (the keystore's file name), `storePassword`, `keyAlias` and `keyPassword`. Then run:
+
+```sh
+./gradlew :app:assembleRelease -Popencloak.signing=/path/to/signing.properties
+```
+
+Without that option the release APK is built unsigned.
 
 ### Usage
 

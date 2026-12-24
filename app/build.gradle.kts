@@ -1,7 +1,13 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Release signing details live outside the repository. See "Building a release" in the README.
+val signingFile = providers.gradleProperty("opencloak.signing").orNull?.let(::file)
+val signing = signingFile?.let { file -> Properties().apply { file.inputStream().use(::load) } }
 
 android {
     namespace = "com.hotmail.shaundalco.opencloak"
@@ -13,14 +19,26 @@ android {
         applicationId = "com.hotmail.shaundalco.opencloak"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "2.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (signingFile != null && signing != null) {
+            create("release") {
+                storeFile = signingFile.resolveSibling(signing.getProperty("storeFile"))
+                storePassword = signing.getProperty("storePassword")
+                keyAlias = signing.getProperty("keyAlias")
+                keyPassword = signing.getProperty("keyPassword")
+            }
+        }
+    }
+
     buildTypes {
         release {
+            signingConfig = signingConfigs.findByName("release")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
