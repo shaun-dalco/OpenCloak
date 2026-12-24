@@ -213,7 +213,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
             Text(
                 "Public servers come from the VPN Gate project at vpngate.net.\n\n" +
                     "Connections use OpenVPN for Android by Arne Schwabe. The Archivo typeface is used " +
-                    "under the SIL Open Font License.\n\nSource code: github.com/shaun-dalco/OpenCloak"
+                    "under the SIL Open Font License. Map outlines come from Natural Earth.\n\nSource code: github.com/shaun-dalco/OpenCloak"
             )
         },
         confirmButton = { TextButton(onDismiss) { Text("Close") } },

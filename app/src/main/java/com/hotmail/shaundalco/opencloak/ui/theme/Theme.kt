@@ -8,14 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 
-/** Colours drawn on the map, which stays dark in both themes. */
-object MapColors {
-    val Ground = Color(0xFF04070B)
-    val Ink = Color(0xFFF3ECE1)
-    val Bronze = Color(0xFFE2B476)
-    val Connected = Color(0xFF7FD6C2)
-}
-
 // "tertiary" marks a live connection and is used for nothing else.
 private val DarkColors = darkColorScheme(
     primary = Color(0xFFE2B476),
