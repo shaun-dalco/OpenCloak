@@ -1,12 +1,13 @@
 package com.hotmail.shaundalco.opencloak
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
-import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.RemoteException
 import androidx.activity.ComponentActivity
@@ -32,8 +33,10 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Settings
@@ -61,10 +64,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.chihsuanwu.freescroll.freeScroll
-import com.chihsuanwu.freescroll.rememberFreeScrollState
 import com.hotmail.shaundalco.opencloak.model.Server
 import de.blinkt.openvpn.OpenVpnApi
+import de.blinkt.openvpn.core.ConnectionStatus
+import de.blinkt.openvpn.core.VpnStatus
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -92,33 +95,29 @@ private val vpnStateFlow = MutableStateFlow("LEVEL_NOTCONNECTED") // Holds the l
 
 class MainActivity : ComponentActivity() {
 
-    private val vpnStatusReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == "de.blinkt.openvpn.VPN_STATUS") { // Use correct action
-                val state = intent.getStringExtra("status") ?: "LEVEL_NOTCONNECTED"
-                vpnStateFlow.value = state
-            }
+    private val vpnStateListener = object : VpnStatus.StateListener {
+        override fun updateState(
+            state: String?,
+            logmessage: String?,
+            localizedResId: Int,
+            level: ConnectionStatus,
+            intent: Intent?
+        ) {
+            vpnStateFlow.value = level.name
         }
+
+        override fun setConnectedVPN(uuid: String?) = Unit
     }
 
-    @SuppressLint("UnspecifiedRegisterReceiverFlag")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        VpnStatus.addStateListener(vpnStateListener)
 
-        // Register BroadcastReceiver
-        val filter = IntentFilter("de.blinkt.openvpn.VPN_STATUS")
-        registerReceiver(vpnStatusReceiver, filter)
-
-        try {
-            println("🔹 Loading OpenVPN binary...")
-            System.loadLibrary("openvpn") // This loads libopenvpn.so from lib/arm64-v8a/
-            System.loadLibrary("jbcrypto")
-            System.loadLibrary("opvpnutil")
-            System.loadLibrary("ovpnexec")
-            System.loadLibrary("ovpnutil")
-            println("✅ OpenVPN binary loaded successfully!")
-        } catch (e: UnsatisfiedLinkError) {
-            println("❌ Failed to load OpenVPN binary: ${e.localizedMessage}")
+        // Without this permission Android 13+ hides the VPN notification
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)
         }
 
         setContent {
@@ -129,7 +128,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
-        unregisterReceiver(vpnStatusReceiver)
+        VpnStatus.removeStateListener(vpnStateListener)
     }
 }
 
@@ -186,6 +185,10 @@ fun ConnectButton() {
                 )
                 .shadow(16.dp, CircleShape)
                 .clickable {
+                    if (vpnState != "LEVEL_NOTCONNECTED" && vpnState != "LEVEL_AUTH_FAILED") {
+                        OpenVpnApi.stopVpn(context)
+                        return@clickable
+                    }
                     val vpnIntent = VpnService.prepare(context)
                     if (vpnIntent != null) {
                         vpnPermissionLauncher.launch(vpnIntent)
@@ -240,8 +243,8 @@ fun VPNMapScreen() {
     val imageWidth = screenWidth * 6
     val imageHeight = screenHeight * 2
 
-    // Initialize freeScroll state
-    val freeScrollState = rememberFreeScrollState()
+    val horizontalScroll = rememberScrollState()
+    val verticalScroll = rememberScrollState()
 
     // Convert target Dp values to pixels
     val targetX = with(density) { 1000.dp.toPx().toInt() }
@@ -253,19 +256,16 @@ fun VPNMapScreen() {
     LaunchedEffect(Unit) {
         coroutineScope.launch {
             delay(100L) // Small delay to allow UI composition
-            freeScrollState.scrollBy(
-                Offset(
-                    x = (targetX - screenWidthPx / 2 + 250).toFloat(),
-                    y = (targetY - screenHeightPx / 2 + 250).toFloat()
-                )
-            )
+            horizontalScroll.scrollTo(targetX - screenWidthPx / 2 + 250)
+            verticalScroll.scrollTo(targetY - screenHeightPx / 2 + 250)
         }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .freeScroll(state = freeScrollState) // Enables free diagonal scrolling
+            .horizontalScroll(horizontalScroll)
+            .verticalScroll(verticalScroll)
     ) {
         Box(
             modifier = Modifier
@@ -552,34 +552,5 @@ fun startVpn(context: Context, server: Server, onPermissionRequired: () -> Unit)
     } catch (e: Exception) {
         e.printStackTrace()
         println("Unexpected error starting VPN: ${e.localizedMessage}")
-    }
-}
-
-/**
- * Receive broadcast message
- */
-var broadcastReceiver: BroadcastReceiver = object : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        try {
-            var status = intent.getStringExtra("state")
-            println("Current status: $status")
-        } catch (e: java.lang.Exception) {
-            e.printStackTrace()
-        }
-
-        try {
-            var duration = intent.getStringExtra("duration")
-            var lastPacketReceive = intent.getStringExtra("lastPacketReceive")
-            var byteIn = intent.getStringExtra("byteIn")
-            var byteOut = intent.getStringExtra("byteOut")
-
-            if (duration == null) duration = "00:00:00"
-            if (lastPacketReceive == null) lastPacketReceive = "0"
-            if (byteIn == null) byteIn = " "
-            if (byteOut == null) byteOut = " "
-            //updateConnectionStatus(duration, lastPacketReceive, byteIn, byteOut)
-        } catch (e: java.lang.Exception) {
-            e.printStackTrace()
-        }
     }
 }

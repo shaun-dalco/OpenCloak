@@ -39,7 +39,7 @@ public class X509Utils {
 		if(VpnProfile.isEmbedded(certfilename)) {
             int subIndex = certfilename.indexOf("-----BEGIN CERTIFICATE-----");
             do {
-                // The java certifcate reader is ... kind of stupid
+                // The java certificate reader is ... kind of stupid
                 // It does NOT ignore chars before the --BEGIN ...
 
                 subIndex = Math.max(0, subIndex);
@@ -80,7 +80,7 @@ public class X509Utils {
 			try {
 				X509Certificate cert = (X509Certificate) getCertificatesFromFile(filename)[0];
                 String friendlycn = getCertificateFriendlyName(cert);
-                friendlycn = getCertificateValidityString(cert, c.getResources()) + friendlycn;
+                friendlycn = getCertificateValidityString(cert, c.getResources()) + ", " + friendlycn;
                 return friendlycn;
 
 			} catch (Exception e) {
@@ -146,19 +146,15 @@ public class X509Utils {
 
             friendlyName= (String) toString.invoke(subjectName,true,defaultSymbols);
                     
-        } catch (ClassNotFoundException e) {
+        } catch (ClassNotFoundException | IllegalAccessException | NoSuchFieldException e) {
             exp =e ;
-        } catch (NoSuchMethodException e) {
-            exp =e;
-        } catch (InvocationTargetException e) {
-            exp =e;
-        } catch (IllegalAccessException e) {
-            exp =e;
-        } catch (NoSuchFieldException e) {
-            exp =e;
+        } catch (InvocationTargetException | NoSuchMethodException e) {
+            /* Ignore this. Modern Android versions do not expose this */
+            exp = null;
         }
-        if (exp!=null)
+        if (exp!=null) {
             VpnStatus.logException("Getting X509 Name from certificate", exp);
+        }
 
         /* Fallback if the reflection method did not work */
         if(friendlyName==null)

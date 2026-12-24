@@ -90,7 +90,7 @@ class LogFileHandler extends Handler {
         // We do not really care if the log cache breaks between Android upgrades,
         // write binary format to disc
 
-        byte[] liBytes = li.getMarschaledBytes();
+        byte[] liBytes = li.getMarshaledBytes();
 
         writeEscapedBytes(liBytes);
     }
@@ -127,14 +127,14 @@ class LogFileHandler extends Handler {
     }
 
     private void readLogCache(File cacheDir) {
+        FileInputStream log = null;
         try {
             File logfile = new File(cacheDir, LOGFILE_NAME);
-
 
             if (!logfile.exists() || !logfile.canRead())
                 return;
 
-            FileInputStream log = new FileInputStream(logfile);
+            log = new FileInputStream(logfile);
             readCacheContents(log);
             log.close();
 
@@ -147,6 +147,13 @@ class LogFileHandler extends Handler {
             synchronized (VpnStatus.readFileLock) {
                 VpnStatus.readFileLog = true;
                 VpnStatus.readFileLock.notifyAll();
+            }
+            if (log != null) {
+                try {
+                    log.close();
+                } catch (IOException e) {
+                    e.printStackTrace();
+                }
             }
         }
     }

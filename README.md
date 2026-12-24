@@ -7,7 +7,7 @@ OpenCloak is an Android VPN application built with Kotlin Compose, based on Cake
 - 📍 **Interactive Map** – Choose your VPN location by selecting a country on the map.
 - 🔒 **Secure VPN Connection** – Powered by OpenVPN for reliable and encrypted connections.
 - 📱 **Modern UI with Jetpack Compose** – Built using Kotlin Compose for a smooth user experience.
-- 🚀 **API Level Support** – Targets Android API level 35 (minimum API level 26).
+- 🚀 **API Level Support** – Targets Android 17, API level 37 (minimum API level 26).
 
 ## Screenshots
 
@@ -25,9 +25,9 @@ OpenCloak is an Android VPN application built with Kotlin Compose, based on Cake
    ```sh
    git clone https://github.com/shaun-dalco/opencloak.git
    cd opencloak
-
-Open the project in Android Studio.
-Build and run the app on an emulator or a physical device.
+   ```
+2. Open the project in Android Studio, or run `./gradlew :app:assembleDebug`.
+3. Run the app on an emulator or a physical device.
 
 ### Usage
 
@@ -38,7 +38,7 @@ Build and run the app on an emulator or a physical device.
 
 ## License
 
-This project is licensed under the Apache License 2.0 – see the LICENSE file for details.
+This project is licensed under the Apache License 2.0 – see the LICENSE file for details. The OpenVPN engine in `vpnLib` comes from OpenVPN for Android and is under the GPL v2, see [vpnLib/LICENSE.txt](vpnLib/LICENSE.txt).
 
 ## Contributions
 
