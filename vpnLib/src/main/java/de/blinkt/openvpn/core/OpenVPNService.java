@@ -159,6 +159,9 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
     private Handler guiHandler;
     private Toast mlastToast;
     private Runnable mOpenVPNThread;
+    /** OpenCloak: the newest OpenVPN process, so that a disconnect can force it to end. */
+    private OpenVPNThread mCurrentProcess;
+    private static final long FORCE_STOP_DELAY_MS = 3000;
     private HandlerThread mCommandHandlerThread;
     private Handler mCommandHandler;
     /* Just use a static member as long as this is stateless */
@@ -555,10 +558,19 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
 
     private void disconnect(int startId) {
         final OpenVPNManagement management = mManagement;
+        final OpenVPNThread process = mCurrentProcess;
         if (management == null)
             stopSelf(startId);
-        else if (!management.stopVPN(false))
+        else if (management.stopVPN(false)) {
+            // OpenVPN can ignore the request. Without this it would carry on, and could connect
+            // after the user disconnected.
+            if (process != null)
+                mCommandHandler.postDelayed(process::killProcess, FORCE_STOP_DELAY_MS);
+        } else {
+            if (process != null)
+                process.killProcess();
             endVpnService();
+        }
     }
 
     private boolean foregroundNotificationVisible() {
@@ -725,7 +737,8 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
             processThread = (Runnable) mOpenVPN3;
             mManagement = mOpenVPN3;
         } else {
-            processThread = new OpenVPNThread(this, argv, nativeLibraryDirectory, tmpDir);
+            mCurrentProcess = new OpenVPNThread(this, argv, nativeLibraryDirectory, tmpDir);
+            processThread = mCurrentProcess;
         }
 
         synchronized (mProcessLock) {

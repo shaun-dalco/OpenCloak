@@ -37,7 +37,9 @@ data class Traffic(val down: Long = 0, val up: Long = 0)
 /** Starts and stops the OpenVPN service, and reports what it is doing. */
 object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
     private const val ANSWER_TIMEOUT_MS = 20_000L
-    private const val STOP_TIMEOUT_MS = 4_000L
+
+    // Longer than the service waits before it ends the OpenVPN process by force.
+    private const val STOP_TIMEOUT_MS = 6_000L
     private const val MAX_ATTEMPTS = 5
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)

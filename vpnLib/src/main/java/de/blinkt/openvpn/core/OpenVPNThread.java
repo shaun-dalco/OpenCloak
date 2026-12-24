@@ -61,7 +61,23 @@ public class OpenVPNThread implements Runnable {
     }
 
     public void stopProcess() {
-        mProcess.destroy();
+        if (mProcess != null)
+            mProcess.destroy();
+    }
+
+    /**
+     * OpenCloak: ends the process even when it ignores requests to stop. OpenVPN does that while it
+     * keeps retrying a server name that cannot be looked up.
+     */
+    void killProcess() {
+        if (mProcess == null)
+            return;
+        // On Android, destroyForcibly() only sends the polite signal, and Process has no pid().
+        Matcher pid = Pattern.compile("pid=(\\d+), hasExited=false").matcher(mProcess.toString());
+        if (pid.find())
+            android.os.Process.killProcess(Integer.parseInt(pid.group(1)));
+        else
+            mProcess.destroy();
     }
 
     void setReplaceConnection()
