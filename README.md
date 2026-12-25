@@ -15,7 +15,7 @@ Runs on Android 8 (API 26) and later, and targets Android 17 (API 37). Built wit
 
 ## Screenshots
 
-<img src="docs/screenshots/home.webp" width="240" alt="Home screen, not connected"> <img src="docs/screenshots/connected.webp" width="240" alt="Home screen, connected to Japan"> <img src="docs/screenshots/servers.webp" width="240" alt="Server list">
+<img src="docs/screenshots/home.webp" width="200" alt="Home screen, not connected"> <img src="docs/screenshots/connected.webp" width="200" alt="Home screen, connected to Japan"> <img src="docs/screenshots/light.webp" width="200" alt="Light theme, connected to Thailand"> <img src="docs/screenshots/servers.webp" width="200" alt="Server list">
 
 ## Installation
 
