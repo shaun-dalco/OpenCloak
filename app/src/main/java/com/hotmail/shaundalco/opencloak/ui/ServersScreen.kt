@@ -49,7 +49,7 @@ import com.hotmail.shaundalco.opencloak.ListStatus
 import com.hotmail.shaundalco.opencloak.R
 import com.hotmail.shaundalco.opencloak.data.Health
 import com.hotmail.shaundalco.opencloak.data.Location
-import com.hotmail.shaundalco.opencloak.data.VpnGateFeed
+import com.hotmail.shaundalco.opencloak.data.ServerFeed
 import com.hotmail.shaundalco.opencloak.data.VpnServer
 
 private enum class Filter(val label: String) {
@@ -169,7 +169,7 @@ fun ServersScreen(
                             query.isNotBlank() -> "Nothing matches “${query.trim()}”."
                             filter == Filter.Mine -> "Add your own .ovpn file to connect with another provider."
                             filter == Filter.Favourites -> "Tap a star to keep a server here."
-                            VpnGateFeed.entries.all { it.name in app.disabledFeeds } ->
+                            ServerFeed.entries.all { it.name in app.disabledFeeds } ->
                                 "Every server list is off. Turn one on in Settings, under Server lists."
 
                             app.listStatus == ListStatus.Loading -> "Servers show up here as they answer."

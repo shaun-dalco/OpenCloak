@@ -51,7 +51,7 @@ import com.hotmail.shaundalco.opencloak.AppState
 import com.hotmail.shaundalco.opencloak.ListStatus
 import com.hotmail.shaundalco.opencloak.R
 import com.hotmail.shaundalco.opencloak.data.ThemeChoice
-import com.hotmail.shaundalco.opencloak.data.VpnGateFeed
+import com.hotmail.shaundalco.opencloak.data.ServerFeed
 import kotlinx.coroutines.launch
 
 @Composable
@@ -113,7 +113,7 @@ fun SettingsScreen(
                     ) { Text(choice.name) }
                 }
             }
-            SettingRow("Server lists", "$feedsOn of ${VpnGateFeed.entries.size} on", onFeeds)
+            SettingRow("Server lists", "$feedsOn of ${ServerFeed.entries.size} on", onFeeds)
             SettingRow("Import a config", "Add your own .ovpn file", onImport)
             SettingRow("Always-on VPN", "Block traffic when the VPN drops, in Android settings", onAlwaysOn)
             SettingRow("Connection log", "See why a connection failed", onLog)
@@ -124,20 +124,20 @@ fun SettingsScreen(
 
 /** Turns the lists that public servers come from on and off. */
 @Composable
-fun FeedsScreen(app: AppState, onToggle: (VpnGateFeed, Boolean) -> Unit, onBack: () -> Unit) {
+fun FeedsScreen(app: AppState, onToggle: (ServerFeed, Boolean) -> Unit, onBack: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxSize().background(colors.background)) {
         ScreenHeader("Server lists", onBack)
         Column(Modifier.verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
             Text(
-                "All of these list VPN Gate servers. Each shows a different part, so more lists mean more " +
-                    "servers. Turning one off hides the servers that only it has.",
+                "Riseup has its own servers. The other lists each show a different part of VPN Gate, so " +
+                    "more lists mean more servers. Turning one off hides the servers that only it has.",
                 Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
             )
-            // The official list first, then the copies.
-            VpnGateFeed.entries.sortedBy { it != VpnGateFeed.Official }.forEach { feed ->
+            // The official list first, then Riseup and the copies.
+            ServerFeed.entries.sortedBy { it != ServerFeed.Official }.forEach { feed ->
                 FeedRow(feed, app, on = feed.name !in app.disabledFeeds) { onToggle(feed, it) }
             }
         }
@@ -145,7 +145,7 @@ fun FeedsScreen(app: AppState, onToggle: (VpnGateFeed, Boolean) -> Unit, onBack:
 }
 
 @Composable
-private fun FeedRow(feed: VpnGateFeed, app: AppState, on: Boolean, onToggle: (Boolean) -> Unit) {
+private fun FeedRow(feed: ServerFeed, app: AppState, on: Boolean, onToggle: (Boolean) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val listed = app.servers.filter { feed.name in it.feeds }
     val answered = listed.count { app.health[it.id]?.answered == true }

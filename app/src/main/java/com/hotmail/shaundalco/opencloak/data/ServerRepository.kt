@@ -22,13 +22,15 @@ class ServerRepository(private val context: Context) {
         val saved = JSONObject(poolFile.readFully().toString(Charsets.UTF_8))
         val certificates = saved.getJSONArray("certificates")
         saved.getJSONArray("servers").map { item ->
+            val options = item.getString("config")
+            val needsLogin = OvpnConfig.needsCredentials(options)
             VpnServer(
                 id = item.getString("id"),
                 countryCode = item.getString("country"),
                 name = item.getString("name"),
-                config = item.getString("config") + certificates.getString(item.getInt("certificates")),
-                username = VpnGateFeed.USERNAME,
-                password = VpnGateFeed.PASSWORD,
+                config = options + certificates.getString(item.getInt("certificates")),
+                username = if (needsLogin) ServerFeed.USERNAME else "",
+                password = if (needsLogin) ServerFeed.PASSWORD else "",
                 speedBps = item.getLong("speed"),
                 score = item.getLong("score"),
                 sessions = item.getInt("sessions"),
@@ -144,8 +146,8 @@ class ServerRepository(private val context: Context) {
                         countryCode = code,
                         name = code,
                         config = config,
-                        username = VpnGateFeed.USERNAME,
-                        password = VpnGateFeed.PASSWORD,
+                        username = ServerFeed.USERNAME,
+                        password = ServerFeed.PASSWORD,
                     )
                 }
             }

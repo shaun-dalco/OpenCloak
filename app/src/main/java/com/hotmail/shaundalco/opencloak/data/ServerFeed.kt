@@ -6,22 +6,26 @@ import java.net.URL
 import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONException
+import org.json.JSONObject
 
 private const val GITHUB = "https://raw.githubusercontent.com"
+private const val RISEUP = "https://api.black.riseup.net"
 
 /**
- * Lists of the VPN Gate project's servers (https://www.vpngate.net). VPN Gate has thousands of
- * servers but gives out only about 100 at a time, and not the same ones to everybody. The others are
- * public copies on GitHub, made from other places at other times, so each adds different servers.
+ * Lists of free public servers. Riseup lists its own. The others all list servers of the VPN Gate
+ * project (https://www.vpngate.net), which has thousands but gives out only about 100 at a time, and
+ * not the same ones to everybody. The copies on GitHub are made from other places at other times, so
+ * each adds different servers.
  *
  * The names are saved on the phone, so renaming one resets its setting.
  */
-enum class VpnGateFeed(
+enum class ServerFeed(
     val title: String,
     val site: String,
     private val url: String,
     private val read: (String, String?) -> List<VpnServer> = ::parseCsv,
 ) {
+    Riseup("Riseup", "riseup.net, a non-profit", RISEUP, { text, _ -> parseRiseup(text) }),
     AutoOvpn("auto-ovpn", "github.com/9xN", "$GITHUB/9xN/auto-ovpn/main/json/data.json", ::parseJson),
     ScraperApi(
         "Vpngate-Scraper-API", "github.com/fdciabdul",
@@ -47,7 +51,10 @@ enum class VpnGateFeed(
 
     /** Blocks, so call it off the main thread. */
     @Throws(IOException::class)
-    fun download(): String = download(url)
+    fun download(): String = if (this == Riseup) downloadRiseup() else download(url)
+
+    /** Whether the servers come with the certificates that all of VPN Gate's servers share. */
+    val hasVpnGateCertificates get() = this != Riseup && this != Pool
 
     /** Reads a downloaded list. [certificates] complete the servers that come without their own. */
     fun parse(text: String, certificates: String?): List<VpnServer> =
@@ -133,8 +140,8 @@ private fun toServer(certificates: String?, field: (String) -> String?): VpnServ
         countryCode = code,
         name = field("countrylong").orEmpty().ifBlank { code },
         config = config,
-        username = VpnGateFeed.USERNAME,
-        password = VpnGateFeed.PASSWORD,
+        username = ServerFeed.USERNAME,
+        password = ServerFeed.PASSWORD,
         speedBps = field("speed")?.toLongOrNull() ?: 0,
         score = field("score")?.toLongOrNull() ?: 0,
         sessions = field("numvpnsessions")?.toIntOrNull() ?: 0,
@@ -147,3 +154,55 @@ private fun decode(base64: String): String? = try {
 } catch (_: IllegalArgumentException) {
     null
 }
+
+/**
+ * Riseup's list, the authority that signs its servers, and a login certificate. Riseup gives a new
+ * certificate to anyone who asks, without an account. It is valid for about a month.
+ */
+@Throws(IOException::class)
+private fun downloadRiseup(): String = JSONObject()
+    .put("list", download("$RISEUP/3/config/eip-service.json"))
+    .put("authority", download("$RISEUP/ca.crt"))
+    .put("login", download("$RISEUP/3/cert"))
+    .toString()
+
+internal fun parseRiseup(text: String): List<VpnServer> = try {
+    val parts = JSONObject(text)
+    val list = JSONObject(parts.getString("list"))
+    val locations = list.getJSONObject("locations")
+    val authority = pem(parts.getString("authority"), "CERTIFICATE")
+    val certificate = pem(parts.getString("login"), "CERTIFICATE")
+    val key = pem(parts.getString("login"), "(?:RSA |EC )?PRIVATE KEY")
+    val gateways = list.getJSONArray("gateways")
+    (0 until gateways.length()).mapNotNull { index ->
+        val gateway = gateways.getJSONObject(index)
+        val host = gateway.getString("host")
+        val location = locations.getJSONObject(gateway.getString("location"))
+        // Every server listens on the same ports. The rest follows Riseup's openvpn_configuration.
+        val config = OvpnConfig.sanitise(
+            """
+            client
+            dev tun
+            proto udp
+            remote ${gateway.getString("ip_address")} 1194
+            remote-cert-tls server
+            cipher AES-256-GCM
+            auth SHA512
+            tls-version-min 1.2
+            keepalive 10 30
+            nobind
+            persist-key
+            """.trimIndent() + "\n<ca>\n$authority\n</ca>\n<cert>\n$certificate\n</cert>\n<key>\n$key\n</key>"
+        )?.takeIf { OvpnConfig.endpoint(it) != null } ?: return@mapNotNull null
+        val code = location.getString("country_code")
+        VpnServer(id = host, countryCode = code, name = code, config = config, username = "", password = "")
+    }
+} catch (_: JSONException) {
+    emptyList()
+} catch (_: NoSuchElementException) {
+    emptyList()
+}
+
+/** Picks out the one PEM block of this type. The downloads can hold others, and text around them. */
+private fun pem(text: String, type: String): String =
+    Regex("-----BEGIN ($type)-----[A-Za-z0-9+/=\\s]+-----END \\1-----").findAll(text).first().value

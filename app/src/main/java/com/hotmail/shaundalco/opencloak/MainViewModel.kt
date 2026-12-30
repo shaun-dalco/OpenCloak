@@ -14,7 +14,7 @@ import com.hotmail.shaundalco.opencloak.data.ServerCheck
 import com.hotmail.shaundalco.opencloak.data.ServerRepository
 import com.hotmail.shaundalco.opencloak.data.Settings
 import com.hotmail.shaundalco.opencloak.data.ThemeChoice
-import com.hotmail.shaundalco.opencloak.data.VpnGateFeed
+import com.hotmail.shaundalco.opencloak.data.ServerFeed
 import com.hotmail.shaundalco.opencloak.data.VpnServer
 import com.hotmail.shaundalco.opencloak.data.findByKey
 import com.hotmail.shaundalco.opencloak.data.forgetOld
@@ -50,7 +50,7 @@ data class AppState(
     /** Every known public server, including those that did not answer. */
     val servers: List<VpnServer> = emptyList(),
     val health: Map<String, Health> = emptyMap(),
-    /** Names of the [VpnGateFeed]s the user has turned off. */
+    /** Names of the [ServerFeed]s the user has turned off. */
     val disabledFeeds: Set<String> = emptySet(),
     /** The public servers that answered, by country. */
     val locations: List<Location> = emptyList(),
@@ -122,7 +122,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         loading = viewModelScope.launch { loadServers(downloadAll) }
     }
 
-    fun setFeedEnabled(feed: VpnGateFeed, enabled: Boolean) {
+    fun setFeedEnabled(feed: ServerFeed, enabled: Boolean) {
         val disabled = settings.disabledFeeds.let { if (enabled) it - feed.name else it + feed.name }
         settings.disabledFeeds = disabled
         _state.update { it.copy(disabledFeeds = disabled).regrouped() }
@@ -135,13 +135,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Lists change slowly and take data to download, so recent ones are used again. */
-    private fun needsDownload(feed: VpnGateFeed) =
+    private fun needsDownload(feed: ServerFeed) =
         System.currentTimeMillis() - settings.loadedAt(feed) !in 0 until DOWNLOAD_EVERY_MS ||
             _state.value.servers.none { feed.name in it.feeds }
 
     private suspend fun loadServers(downloadAll: Boolean = false) {
         _state.update { it.copy(listStatus = ListStatus.Loading, check = CheckProgress()) }
-        val feeds = VpnGateFeed.entries.filter {
+        val feeds = ServerFeed.entries.filter {
             it.name !in _state.value.disabledFeeds && (downloadAll || needsDownload(it))
         }
         val check = ServerRound()
@@ -153,7 +153,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val known = _state.value.servers
                 val now = System.currentTimeMillis()
                 val merged = withContext(Dispatchers.Default) {
-                    val certificates = known.filter { it.feeds.any { name -> name != VpnGateFeed.Pool.name } }
+                    val sources = ServerFeed.entries.filter { it.hasVpnGateCertificates }.map { it.name }
+                    val certificates = known.filter { it.feeds.any(sources::contains) }
                         .maxByOrNull { it.listedAt }?.let { OvpnConfig.certificates(it.config) }
                     val servers = feed.parse(text, certificates)
                     if (servers.isEmpty()) null else mergeServers(known, servers, now)
@@ -175,7 +176,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         save()
     }
 
-    private fun downloadOrNull(feed: VpnGateFeed): String? = try {
+    private fun downloadOrNull(feed: ServerFeed): String? = try {
         feed.download()
     } catch (_: IOException) {
         null

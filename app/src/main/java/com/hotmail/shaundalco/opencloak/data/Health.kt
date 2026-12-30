@@ -28,7 +28,8 @@ private const val PING_STEP_MS = 60
 fun bestFirst(health: Map<String, Health>, now: Long): Comparator<VpnServer> =
     compareBy<VpnServer> { health[it.id]?.failedLately(now) == true }
         .thenBy { health[it.id]?.workedLately(now) != true }
-        .thenBy { it.speedBps < SLOW_BPS }
+        // 0 means that the list does not say.
+        .thenBy { it.speedBps in 1 until SLOW_BPS }
         // Small differences in ping are noise, so the feed's own score decides between them.
         .thenBy { (health[it.id]?.pingMs ?: Int.MAX_VALUE) / PING_STEP_MS }
         .thenByDescending { it.score }

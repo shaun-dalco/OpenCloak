@@ -7,7 +7,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-class VpnGateFeedTest {
+class ServerFeedTest {
     private val config = """
         # comment
         client
@@ -98,8 +98,8 @@ class VpnGateFeedTest {
         assertEquals("<ca>\nCERT\n</ca>\n", certificates)
         val short = feed(row("a", 1, "JP", "proto tcp\nremote 203.0.113.9 995\n") + ",1,2")
             .replace("ConfigData_Base64", "ConfigData_Base64,FirstSeen,LastAlive")
-        assertTrue(VpnGateFeed.Pool.parse(short, null).isEmpty())
-        val server = VpnGateFeed.Pool.parse(short, certificates).single()
+        assertTrue(ServerFeed.Pool.parse(short, null).isEmpty())
+        val server = ServerFeed.Pool.parse(short, certificates).single()
         assertEquals(Endpoint("203.0.113.9", 995, udp = false), OvpnConfig.endpoint(server.config))
         assertTrue(server.config.endsWith(certificates))
         assertEquals(setOf("Pool"), server.feeds)

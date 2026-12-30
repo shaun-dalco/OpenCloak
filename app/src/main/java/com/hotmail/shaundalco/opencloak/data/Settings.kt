@@ -27,9 +27,9 @@ class Settings(context: Context) {
         set(value) = prefs.edit { putStringSet("disabled_feeds", value) }
 
     /** When a list was last downloaded, in milliseconds since 1970, or 0. */
-    fun loadedAt(feed: VpnGateFeed): Long = prefs.getLong("loaded_${feed.name}", 0)
+    fun loadedAt(feed: ServerFeed): Long = prefs.getLong("loaded_${feed.name}", 0)
 
-    fun setLoadedAt(feed: VpnGateFeed, time: Long) = prefs.edit { putLong("loaded_${feed.name}", time) }
+    fun setLoadedAt(feed: ServerFeed, time: Long) = prefs.edit { putLong("loaded_${feed.name}", time) }
 
     var publicServerNoticeAccepted: Boolean
         get() = prefs.getBoolean("public_server_notice", false)
