@@ -36,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hotmail.shaundalco.opencloak.MainViewModel
 import com.hotmail.shaundalco.opencloak.PendingImport
@@ -80,6 +81,11 @@ fun OpenCloakApp(model: MainViewModel) {
         } else {
             startConnection()
         }
+    }
+
+    LifecycleStartEffect(Unit) {
+        model.refreshIfStale()
+        onStopOrDispose { }
     }
 
     val back = { screen = if (screen == Screen.Log) Screen.Settings else Screen.Home }
@@ -211,7 +217,8 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         title = { Text("OpenCloak $version") },
         text = {
             Text(
-                "Public servers come from the VPN Gate project at vpngate.net.\n\n" +
+                "Public servers come from the VPN Gate project at vpngate.net, partly through copies of its " +
+                    "list by AbolDev and 9xN on GitHub.\n\n" +
                     "Connections use OpenVPN for Android by Arne Schwabe. The Archivo typeface is used " +
                     "under the SIL Open Font License. Map outlines come from Natural Earth.\n\nSource code: github.com/shaun-dalco/OpenCloak"
             )

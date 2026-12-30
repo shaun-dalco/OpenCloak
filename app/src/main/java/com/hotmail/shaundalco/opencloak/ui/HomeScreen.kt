@@ -223,19 +223,30 @@ private fun statusLabel(vpn: VpnState) = when (vpn) {
 }
 
 private fun statusDetail(vpn: VpnState, app: AppState) = when (vpn) {
-    is VpnState.On -> "Your traffic goes through this server."
-    is VpnState.Connecting ->
-        if (vpn.total > 1) "Trying server ${vpn.attempt} of ${vpn.total}." else "Waiting for the server to reply."
+    is VpnState.On -> {
+        val server = vpn.server?.takeIf { it.countryCode != null }?.id
+        if (server != null) "Your traffic goes through $server." else "Your traffic goes through this server."
+    }
+    is VpnState.Connecting -> when {
+        vpn.attempt == 0 -> "Finding a server that answers."
+        vpn.total > 1 -> "Trying server ${vpn.attempt} of ${vpn.total}."
+        else -> "Waiting for the server to reply."
+    }
 
     is VpnState.Failed -> when (vpn.reason) {
-        FailReason.NoAnswer -> "No server here answered. Try again or pick another country."
+        FailReason.NoAnswer ->
+            if (app.selected?.isSingle == true) "${app.selected?.servers?.first()?.id} didn't answer. Pick another server."
+            else "No server here answered. Try again or pick another country."
+
+        FailReason.NoInternet -> "The server connected but had no internet. Pick another server."
         FailReason.WrongLogin -> "The server rejected the username or password."
         FailReason.BadConfig -> "This config has a setting OpenCloak can't use. The connection log has details."
     }
 
     VpnState.Off -> when {
+        app.selected?.isSingle == true -> "You picked ${app.selected?.servers?.first()?.id}."
         app.selected != null -> "Your own IP address is visible."
-        app.listStatus == ListStatus.Loading -> "Getting the server list."
+        app.listStatus == ListStatus.Loading -> "Checking which servers answer."
         else -> "Check your internet connection, then update the list in Servers."
     }
 }

@@ -34,24 +34,24 @@ class VpnGateFeedTest {
 
     @Test
     fun readsServersAndRanksThemByScore() {
-        val servers = VpnGateFeed.parse(
+        val servers = parseCsv(
             feed(row("a", 10, "JP", config), row("b", 90, "JP", config), row("c", 50, "KR", config))
         )
-        val locations = groupByCountry(servers)
+        val locations = groupByCountry(servers, servers.associate { it.id to Health(answered = true) }, now = 0)
         assertEquals(listOf("JP", "KR"), locations.map { it.countryCode })
-        assertEquals(listOf("b/203.0.113.5", "a/203.0.113.5"), locations[0].servers.map { it.id })
+        assertEquals(listOf("b", "a"), locations[0].servers.map { it.id })
         assertEquals(50_000_000L, locations[0].topSpeedBps)
     }
 
     @Test
     fun acceptsCommasInTheOperatorMessage() {
-        assertEquals(1, VpnGateFeed.parse(feed(row("a", 1, "JP", config, "hi, there"))).size)
+        assertEquals(1, parseCsv(feed(row("a", 1, "JP", config, "hi, there"))).size)
     }
 
     @Test
     fun skipsServersWithoutAnOpenVpnConfig() {
-        assertTrue(VpnGateFeed.parse(feed(row("a", 1, "JP", ""))).isEmpty())
-        assertTrue(VpnGateFeed.parse("<html>blocked</html>").isEmpty())
+        assertTrue(parseCsv(feed(row("a", 1, "JP", ""))).isEmpty())
+        assertTrue(parseCsv("<html>blocked</html>").isEmpty())
     }
 
     @Test
@@ -74,5 +74,21 @@ class VpnGateFeedTest {
     fun rejectsIncompleteConfigs() {
         assertNull(OvpnConfig.sanitise("client\nremote 203.0.113.5 1194"))
         assertNull(OvpnConfig.sanitise("remote 203.0.113.5 1194\n<ca>\nCERT"))
+    }
+
+    @Test
+    fun sendsTheLoginThatVpnGateConfigsLeaveOut() {
+        val server = parseCsv(feed(row("a", 1, "JP", "#auth-user-pass\n$config"))).single()
+        assertEquals(1, server.config.lines().count { it == "auth-user-pass" })
+        assertEquals("vpn", server.username)
+        assertFalse("auth-user-pass" in OvpnConfig.sanitise(config)!!)
+    }
+
+    @Test
+    fun findsWhereAServerListens() {
+        assertEquals(Endpoint("203.0.113.5", 1194, udp = true), OvpnConfig.endpoint(config))
+        assertEquals(Endpoint("a.example", 443, udp = false), OvpnConfig.endpoint("remote a.example 443 tcp-client"))
+        assertNull(OvpnConfig.endpoint("remote a.example 99999"))
+        assertNull(OvpnConfig.endpoint("client"))
     }
 }

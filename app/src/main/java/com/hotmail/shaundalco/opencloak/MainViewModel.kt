@@ -2,20 +2,33 @@ package com.hotmail.shaundalco.opencloak
 
 import android.app.Application
 import android.net.Uri
+import android.os.SystemClock
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.hotmail.shaundalco.opencloak.data.Endpoint
+import com.hotmail.shaundalco.opencloak.data.Health
 import com.hotmail.shaundalco.opencloak.data.Location
 import com.hotmail.shaundalco.opencloak.data.OvpnConfig
+import com.hotmail.shaundalco.opencloak.data.ServerCheck
 import com.hotmail.shaundalco.opencloak.data.ServerRepository
 import com.hotmail.shaundalco.opencloak.data.Settings
 import com.hotmail.shaundalco.opencloak.data.ThemeChoice
+import com.hotmail.shaundalco.opencloak.data.VpnGateFeed
 import com.hotmail.shaundalco.opencloak.data.VpnServer
+import com.hotmail.shaundalco.opencloak.data.findByKey
 import com.hotmail.shaundalco.opencloak.data.groupByCountry
+import com.hotmail.shaundalco.opencloak.data.mergeServers
+import com.hotmail.shaundalco.opencloak.vpn.ServerResults
 import com.hotmail.shaundalco.opencloak.vpn.VpnController
 import com.hotmail.shaundalco.opencloak.vpn.VpnState
 import java.io.IOException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -25,21 +38,31 @@ import kotlinx.coroutines.withContext
 
 enum class ListStatus { Loading, Ready, Failed }
 
+/** How far the check of which servers answer has come. */
+data class CheckProgress(val done: Int = 0, val total: Int = 0, val answered: Int = 0)
+
 /** An imported file waiting for the login its server needs. */
 data class PendingImport(val name: String, val config: String)
 
 data class AppState(
+    /** Every known public server, including those that did not answer. */
+    val servers: List<VpnServer> = emptyList(),
+    val health: Map<String, Health> = emptyMap(),
+    /** The public servers that answered, by country. */
     val locations: List<Location> = emptyList(),
     val custom: List<Location> = emptyList(),
     val selectedKey: String? = null,
     val favourites: Set<String> = emptySet(),
     val theme: ThemeChoice = ThemeChoice.Dark,
     val listStatus: ListStatus = ListStatus.Loading,
+    val check: CheckProgress = CheckProgress(),
     val pendingImport: PendingImport? = null,
     val message: String? = null,
 ) {
     val selected: Location?
-        get() = (custom + locations).find { it.key == selectedKey } ?: locations.firstOrNull()
+        get() = custom.findByKey(selectedKey) ?: locations.findByKey(selectedKey) ?: locations.firstOrNull()
+
+    fun regrouped() = copy(locations = groupByCountry(servers, health, System.currentTimeMillis()))
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -55,32 +78,145 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     )
     val state: StateFlow<AppState> = _state.asStateFlow()
 
+    private var loading: Job
+
+    /** On the [SystemClock.elapsedRealtime] clock. */
+    private var checkedAt = 0L
+
     val noticeAccepted get() = settings.publicServerNoticeAccepted
 
     init {
         VpnController.listen()
-        viewModelScope.launch {
+        loading = viewModelScope.launch {
             val saved = withContext(Dispatchers.IO) { repository.savedServers() }
+            val health = withContext(Dispatchers.IO) { repository.savedHealth() }
             val custom = withContext(Dispatchers.IO) { repository.customServers() }
-            _state.update { it.copy(locations = groupByCountry(saved), custom = custom.toLocations()) }
+            _state.update {
+                it.copy(servers = saved, health = health, custom = custom.toLocations()).regrouped()
+            }
             loadServers()
         }
+        // Servers cannot be checked while connected, so catch up afterwards.
+        viewModelScope.launch { VpnController.state.collect { refreshIfStale() } }
     }
 
+    /** Downloads the lists and checks every server again. */
     fun refresh() {
-        if (_state.value.listStatus == ListStatus.Loading) return
-        viewModelScope.launch { loadServers() }
+        if (loading.isActive) return
+        loading = viewModelScope.launch { loadServers() }
+    }
+
+    /** Call when the app comes to the front. Checks again if the last results have gone stale. */
+    fun refreshIfStale() {
+        if (!vpnIsBusy() && SystemClock.elapsedRealtime() - checkedAt > STALE_MS) refresh()
     }
 
     private suspend fun loadServers() {
-        _state.update { it.copy(listStatus = ListStatus.Loading) }
+        _state.update { it.copy(listStatus = ListStatus.Loading, check = CheckProgress()) }
+        val check = ServerRound()
+        val listed = coroutineScope {
+            // Known servers are checked while the lists download, so the screen fills up quickly.
+            check.add(this, _state.value.servers)
+            VpnGateFeed.entries.map { feed -> async(Dispatchers.IO) { loadOrNull(feed) } }.count { load ->
+                val servers = load.await().orEmpty()
+                if (servers.isNotEmpty()) {
+                    _state.update {
+                        it.copy(servers = mergeServers(it.servers, servers, System.currentTimeMillis()))
+                            .regrouped()
+                    }
+                    check.add(this, _state.value.servers)
+                }
+                servers.isNotEmpty()
+            }
+        }
+        if (!vpnIsBusy() && _state.value.check.answered > 0) checkedAt = SystemClock.elapsedRealtime()
+        _state.update {
+            it.copy(listStatus = if (listed > 0) ListStatus.Ready else ListStatus.Failed)
+        }
+        save()
+    }
+
+    private fun loadOrNull(feed: VpnGateFeed): List<VpnServer>? = try {
+        feed.load()
+    } catch (_: IOException) {
+        null
+    }
+
+    private suspend fun save() {
+        val current = _state.value
+        val known = current.servers.mapTo(HashSet()) { it.id }
         try {
-            val servers = withContext(Dispatchers.IO) { repository.refresh() }
-            _state.update {
-                it.copy(locations = groupByCountry(servers), listStatus = ListStatus.Ready)
+            withContext(Dispatchers.IO) {
+                repository.saveServers(current.servers)
+                repository.saveHealth(current.health.filterKeys { it in known })
             }
         } catch (_: IOException) {
-            _state.update { it.copy(listStatus = ListStatus.Failed) }
+            // The next start works from the previous copy.
+        }
+    }
+
+    /** One check of every server. */
+    private inner class ServerRound {
+        private val asked = HashSet<Endpoint?>()
+
+        /** Answers not shown yet, so that the list changes about once a second and not constantly. */
+        private val waiting = HashMap<String, Int?>()
+        private var show: Job? = null
+
+        fun add(scope: CoroutineScope, servers: List<VpnServer>) {
+            // Through the VPN, the answers would say nothing about this phone's own connection.
+            if (vpnIsBusy()) return
+            val fresh = servers.filter { asked.add(it.endpoint()) }
+            _state.update { it.copy(check = it.check.copy(total = it.check.total + fresh.size)) }
+            fresh.forEach { server ->
+                scope.launch {
+                    val ping = ServerCheck.ping(server)
+                    // A newer list may have moved the server to another address by now.
+                    val current = _state.value.servers.find { it.id == server.id }
+                    if (vpnIsBusy() || current == null || current.endpoint() != server.endpoint()) return@launch
+                    waiting[server.id] = ping
+                    if (show?.isActive != true) show = scope.launch { delay(SHOW_EVERY_MS); show() }
+                }
+            }
+        }
+
+        private fun show() {
+            val old = _state.value.check
+            val answered = old.answered + waiting.count { (_, ping) -> ping != null }
+            // When nothing at all answers, the phone is offline and the servers are not to blame.
+            if (answered == 0) return
+            val pings = waiting.toMap()
+            waiting.clear()
+            _state.update {
+                it.copy(
+                    health = it.health.withPings(pings),
+                    check = old.copy(done = old.done + pings.size, answered = answered),
+                ).regrouped()
+            }
+        }
+    }
+
+    private fun VpnServer.endpoint() = OvpnConfig.endpoint(config)
+
+    private fun vpnIsBusy() = VpnController.state.value.let { it is VpnState.On || it is VpnState.Connecting }
+
+    private val results = object : ServerResults {
+        override fun onPing(pings: Map<VpnServer, Int?>) {
+            if (pings.values.all { it == null }) return
+            _state.update {
+                it.copy(health = it.health.withPings(pings.mapKeys { (server, _) -> server.id })).regrouped()
+            }
+        }
+
+        override fun onTried(server: VpnServer, worked: Boolean) {
+            if (server.countryCode == null) return
+            val now = System.currentTimeMillis()
+            _state.update {
+                val old = it.health[server.id] ?: Health(answered = true)
+                val new = if (worked) old.copy(answered = true, workedAt = now) else old.copy(failedAt = now)
+                it.copy(health = it.health + (server.id to new)).regrouped()
+            }
+            viewModelScope.launch { save() }
         }
     }
 
@@ -102,7 +238,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // Remember it, so a refreshed list cannot change what the screen says is connected.
         settings.selectedKey = location.key
         _state.update { it.copy(selectedKey = location.key) }
-        VpnController.connect(getApplication(), location.servers)
+        VpnController.connect(getApplication(), location, results)
     }
 
     fun disconnect() = VpnController.disconnect(getApplication())
@@ -203,5 +339,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private companion object {
         const val MAX_CONFIG_CHARS = 512 * 1024
+        const val STALE_MS = 15 * 60 * 1000L
+        const val SHOW_EVERY_MS = 700L
     }
 }
+
+private fun Map<String, Health>.withPings(pings: Map<String, Int?>): Map<String, Health> =
+    this + pings.map { (id, ping) ->
+        val old = this[id] ?: Health(answered = false)
+        id to old.copy(answered = ping != null, pingMs = ping ?: old.pingMs)
+    }

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
@@ -25,6 +26,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -36,14 +38,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hotmail.shaundalco.opencloak.AppState
 import com.hotmail.shaundalco.opencloak.ListStatus
 import com.hotmail.shaundalco.opencloak.R
+import com.hotmail.shaundalco.opencloak.data.Health
 import com.hotmail.shaundalco.opencloak.data.Location
+import com.hotmail.shaundalco.opencloak.data.VpnServer
 
 private enum class Filter(val label: String) {
     All("All"), Favourites("Favourites"), Mine("My configs")
@@ -61,6 +67,7 @@ fun ServersScreen(
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(Filter.All) }
+    var expanded by rememberSaveable { mutableStateOf<String?>(null) }
     val everything = app.custom + app.locations
     val shown = everything.filter {
         it.name.contains(query.trim(), ignoreCase = true) && when (filter) {
@@ -111,14 +118,7 @@ fun ServersScreen(
                 )
             }
         }
-        if (app.listStatus == ListStatus.Failed) {
-            Text(
-                "Couldn't update the list. These are the last servers saved on this phone.",
-                Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.error,
-            )
-        }
+        if (filter != Filter.Mine) ListSummary(app)
         LazyColumn(
             Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
@@ -126,15 +126,40 @@ fun ServersScreen(
                 bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
             ),
         ) {
-            items(shown, key = { it.key }) { location ->
-                LocationRow(
-                    location,
-                    selected = location.key == app.selected?.key,
-                    favourite = location.key in app.favourites,
-                    onClick = { onSelect(location) },
-                    onToggleFavourite = { onToggleFavourite(location.key) },
-                    onRemove = if (location.isCustom && filter == Filter.Mine) ({ onRemove(location) }) else null,
-                )
+            shown.forEach { location ->
+                val open = location.key == expanded
+                item(location.key) {
+                    LocationRow(
+                        location,
+                        selected = location.key == app.selected?.key ||
+                            (!location.isCustom && location.countryCode == app.selected?.countryCode),
+                        open = open,
+                        favourite = location.key in app.favourites,
+                        onClick = { onSelect(location) },
+                        onToggleFavourite = { onToggleFavourite(location.key) },
+                        onRemove = if (location.isCustom && filter == Filter.Mine) ({ onRemove(location) }) else null,
+                        onToggleOpen = { expanded = if (open) null else location.key },
+                    )
+                }
+                if (open && location.servers.size > 1) {
+                    item("${location.key}/best") {
+                        ServerRow(
+                            "Best server",
+                            "Uses the best one that answers",
+                            selected = location.key == app.selected?.key,
+                            onClick = { onSelect(location) },
+                        )
+                    }
+                    items(location.servers, key = { "${location.key}/${it.id}" }) { server ->
+                        val single = location.only(server)
+                        ServerRow(
+                            server.id,
+                            describe(server, app.health[server.id]),
+                            selected = single.key == app.selected?.key,
+                            onClick = { onSelect(single) },
+                        )
+                    }
+                }
             }
             if (shown.isEmpty()) {
                 item {
@@ -143,6 +168,7 @@ fun ServersScreen(
                             query.isNotBlank() -> "Nothing matches “${query.trim()}”."
                             filter == Filter.Mine -> "Add your own .ovpn file to connect with another provider."
                             filter == Filter.Favourites -> "Tap a star to keep a server here."
+                            app.listStatus == ListStatus.Loading -> "Servers show up here as they answer."
                             else -> "No servers yet. Check your internet connection, then update the list."
                         },
                         Modifier.padding(horizontal = 20.dp, vertical = 24.dp),
@@ -164,9 +190,11 @@ private fun LocationRow(
     location: Location,
     selected: Boolean,
     favourite: Boolean,
+    open: Boolean,
     onClick: () -> Unit,
     onToggleFavourite: () -> Unit,
     onRemove: (() -> Unit)?,
+    onToggleOpen: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
@@ -207,8 +235,68 @@ private fun LocationRow(
                 tint = if (favourite) colors.primary else colors.onSurfaceVariant,
             )
         }
+        if (location.servers.size > 1) {
+            IconButton(onToggleOpen) {
+                Icon(
+                    painterResource(R.drawable.ic_chevron),
+                    if (open) "Hide servers in ${location.name}" else "Choose a server in ${location.name}",
+                    Modifier.size(20.dp).rotate(if (open) -90f else 90f),
+                    tint = colors.onSurfaceVariant,
+                )
+            }
+        }
     }
     HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = colors.outlineVariant)
+}
+
+@Composable
+private fun ServerRow(name: String, detail: String, selected: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .selectable(selected, role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 60.dp)
+            .padding(start = 78.dp, end = 20.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
+            Text(
+                name,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (selected) colors.primary else colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(detail, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+        }
+        RadioButton(selected, onClick = null)
+    }
+}
+
+@Composable
+private fun ListSummary(app: AppState) {
+    val check = app.check
+    val text = when {
+        app.listStatus == ListStatus.Loading ->
+            if (check.total > 0) "Checked ${check.done} of ${check.total} servers. ${check.answered} answered."
+            else "Updating the list."
+
+        app.listStatus == ListStatus.Failed -> "Couldn't update the list. These are the last servers saved on this phone."
+        check.total == 0 -> "Servers are checked again after you disconnect."
+        check.answered == 0 -> "Couldn't check any servers. Check your internet connection."
+        check.answered < check.done ->
+            "${check.answered} of ${check.done} servers answered this phone. The rest are hidden."
+
+        else -> "All ${check.done} servers answered this phone."
+    }
+    Text(
+        text,
+        Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+        style = MaterialTheme.typography.bodySmall,
+        color = if (app.listStatus == ListStatus.Failed) MaterialTheme.colorScheme.error
+        else MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 private fun describe(location: Location): String {
@@ -216,4 +304,19 @@ private fun describe(location: Location): String {
     val count = if (location.servers.size == 1) "1 server" else "${location.servers.size} servers"
     val mbps = location.topSpeedBps / 1_000_000
     return if (mbps > 0) "$count, up to $mbps Mbps" else count
+}
+
+private fun describe(server: VpnServer, health: Health?): String {
+    val now = System.currentTimeMillis()
+    val mbps = server.speedBps / 1_000_000
+    return listOfNotNull(
+        when {
+            health?.failedLately(now) == true -> "Failed last time"
+            health?.workedLately(now) == true -> "Worked last time"
+            else -> null
+        },
+        health?.let { "${it.pingMs} ms" },
+        if (mbps > 0) "$mbps Mbps" else null,
+        if (server.sessions > 0) "${server.sessions} connected" else null,
+    ).joinToString(", ")
 }
