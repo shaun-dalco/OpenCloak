@@ -11,48 +11,67 @@ import org.json.JSONObject
 
 /** Loads and stores servers. Every method does file or network work, so call off the main thread. */
 class ServerRepository(private val context: Context) {
-    private val feedCache = AtomicFile(File(context.filesDir, "servers.csv"))
+    private val poolFile = AtomicFile(File(context.filesDir, "servers.json"))
+    private val healthFile = AtomicFile(File(context.filesDir, "health.json"))
     private val customFile = AtomicFile(File(context.filesDir, "configs.json"))
 
-    /** The last downloaded list, or the few servers shipped with the app before the first download. */
-    fun savedServers(): List<VpnServer> {
-        val cached = try {
-            VpnGateFeed.parse(feedCache.readFully().toString(Charsets.UTF_8))
-        } catch (_: IOException) {
-            emptyList()
-        }
-        return cached.ifEmpty { bundledServers() }
-    }
+    /** Every public server listed lately, or the few shipped with the app before the first download. */
+    fun savedServers(): List<VpnServer> = readArray(poolFile) { item ->
+        VpnServer(
+            id = item.getString("id"),
+            countryCode = item.getString("country"),
+            name = item.getString("name"),
+            config = item.getString("config"),
+            username = VpnGateFeed.USERNAME,
+            password = VpnGateFeed.PASSWORD,
+            speedBps = item.getLong("speed"),
+            score = item.getLong("score"),
+            sessions = item.getInt("sessions"),
+            listedAt = item.getLong("listed"),
+        )
+    }.ifEmpty { bundledServers() }
 
-    /** Downloads a fresh list. The saved copy is replaced only when the new one has servers. */
     @Throws(IOException::class)
-    fun refresh(): List<VpnServer> {
-        val csv = VpnGateFeed.download()
-        val servers = VpnGateFeed.parse(csv)
-        if (servers.isEmpty()) throw IOException("Server list had no usable servers")
-        feedCache.write(csv)
-        return servers
+    fun saveServers(servers: List<VpnServer>) = saveArray(poolFile, servers) {
+        JSONObject()
+            .put("id", it.id)
+            .put("country", it.countryCode)
+            .put("name", it.name)
+            .put("config", it.config)
+            .put("speed", it.speedBps)
+            .put("score", it.score)
+            .put("sessions", it.sessions)
+            .put("listed", it.listedAt)
     }
 
-    fun customServers(): List<VpnServer> {
-        val array = try {
-            JSONArray(customFile.readFully().toString(Charsets.UTF_8))
-        } catch (_: IOException) {
-            return emptyList()
-        } catch (_: JSONException) {
-            return emptyList()
-        }
-        return (0 until array.length()).map { index ->
-            val item = array.getJSONObject(index)
-            VpnServer(
-                id = item.getString("id"),
-                countryCode = null,
-                name = item.getString("name"),
-                config = item.getString("config"),
-                username = item.getString("username"),
-                password = item.getString("password"),
-            )
-        }
+    fun savedHealth(): Map<String, Health> = readArray(healthFile) { item ->
+        item.getString("id") to Health(
+            answered = item.getBoolean("answered"),
+            pingMs = item.getInt("ping"),
+            workedAt = item.getLong("worked"),
+            failedAt = item.getLong("failed"),
+        )
+    }.toMap()
+
+    @Throws(IOException::class)
+    fun saveHealth(health: Map<String, Health>) = saveArray(healthFile, health.entries) { (id, value) ->
+        JSONObject()
+            .put("id", id)
+            .put("answered", value.answered)
+            .put("ping", value.pingMs)
+            .put("worked", value.workedAt)
+            .put("failed", value.failedAt)
+    }
+
+    fun customServers(): List<VpnServer> = readArray(customFile) { item ->
+        VpnServer(
+            id = item.getString("id"),
+            countryCode = null,
+            name = item.getString("name"),
+            config = item.getString("config"),
+            username = item.getString("username"),
+            password = item.getString("password"),
+        )
     }
 
     @Throws(IOException::class)
@@ -65,26 +84,35 @@ class ServerRepository(private val context: Context) {
     @Throws(IOException::class)
     fun removeCustom(id: String) = saveCustom(customServers().filterNot { it.id == id })
 
-    private fun saveCustom(servers: List<VpnServer>) {
+    private fun saveCustom(servers: List<VpnServer>) = saveArray(customFile, servers) {
+        JSONObject()
+            .put("id", it.id)
+            .put("name", it.name)
+            .put("config", it.config)
+            .put("username", it.username)
+            .put("password", it.password)
+    }
+
+    private fun <T> readArray(file: AtomicFile, read: (JSONObject) -> T): List<T> = try {
+        val array = JSONArray(file.readFully().toString(Charsets.UTF_8))
+        (0 until array.length()).map { read(array.getJSONObject(it)) }
+    } catch (_: IOException) {
+        emptyList()
+    } catch (_: JSONException) {
+        emptyList()
+    }
+
+    private fun <T> saveArray(file: AtomicFile, items: Collection<T>, write: (T) -> JSONObject) {
         val array = JSONArray()
-        servers.forEach {
-            array.put(
-                JSONObject()
-                    .put("id", it.id)
-                    .put("name", it.name)
-                    .put("config", it.config)
-                    .put("username", it.username)
-                    .put("password", it.password)
-            )
-        }
-        customFile.write(array.toString())
+        items.forEach { array.put(write(it)) }
+        file.write(array.toString())
     }
 
     private fun bundledServers(): List<VpnServer> =
         listOf("JP" to "japan.ovpn", "KR" to "korea.ovpn", "SE" to "sweden.ovpn")
             .mapNotNull { (code, asset) ->
                 val raw = context.assets.open(asset).bufferedReader().use { it.readText() }
-                OvpnConfig.sanitise(raw)?.let { config ->
+                OvpnConfig.sanitise(raw, askForLogin = true)?.let { config ->
                     VpnServer(
                         id = asset,
                         countryCode = code,
@@ -107,3 +135,18 @@ class ServerRepository(private val context: Context) {
         }
     }
 }
+
+private const val KEEP_MS = 3 * 24 * 60 * 60 * 1000L
+private const val MAX_SERVERS = 1_000
+
+/**
+ * Adds newly listed servers to the ones already known. Servers stay for a few days after a feed last
+ * named them, because each download shows only a part of what VPN Gate has.
+ */
+fun mergeServers(known: List<VpnServer>, listed: List<VpnServer>, now: Long): List<VpnServer> =
+    (known.filter { now - it.listedAt < KEEP_MS } + listed.map { it.copy(listedAt = now) })
+        .associateBy { it.id }.values
+        // One machine can appear under an old and a new name.
+        .sortedByDescending { it.listedAt }
+        .distinctBy { OvpnConfig.endpoint(it.config) }
+        .take(MAX_SERVERS)

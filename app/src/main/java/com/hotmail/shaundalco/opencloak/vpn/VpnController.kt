@@ -2,17 +2,26 @@ package com.hotmail.shaundalco.opencloak.vpn
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.RemoteException
 import android.os.SystemClock
 import de.blinkt.openvpn.OpenVpnApi
 import de.blinkt.openvpn.core.ConnectionStatus
 import de.blinkt.openvpn.core.VpnStatus
+import com.hotmail.shaundalco.opencloak.data.Location
+import com.hotmail.shaundalco.opencloak.data.ServerCheck
 import com.hotmail.shaundalco.opencloak.data.VpnServer
+import java.io.IOException
+import java.net.InetSocketAddress
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,30 +32,54 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface VpnState {
     data object Off : VpnState
+
+    /** [attempt] is 0 while the app is still finding out which servers answer. */
     data class Connecting(val attempt: Int, val total: Int) : VpnState
 
-    /** [since] is on the [SystemClock.elapsedRealtime] clock. */
-    data class On(val since: Long) : VpnState
+    /**
+     * [since] is on the [SystemClock.elapsedRealtime] clock. [server] is null when the connection was
+     * already running as the app started.
+     */
+    data class On(val since: Long, val server: VpnServer? = null) : VpnState
     data class Failed(val reason: FailReason) : VpnState
 }
 
-enum class FailReason { NoAnswer, WrongLogin, BadConfig }
+enum class FailReason { NoAnswer, NoInternet, WrongLogin, BadConfig }
 
 data class Traffic(val down: Long = 0, val up: Long = 0)
+
+/** Hears what a connection attempt finds out about each server. Called on the main thread. */
+interface ServerResults {
+    fun onPing(pings: Map<VpnServer, Int?>)
+    fun onTried(server: VpnServer, worked: Boolean)
+}
 
 /** Starts and stops the OpenVPN service, and reports what it is doing. */
 object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
     private const val ANSWER_TIMEOUT_MS = 20_000L
 
+    // Used while there is another server to move on to.
+    private const val SHORT_ANSWER_TIMEOUT_MS = 12_000L
+    private const val INTERNET_TIMEOUT_MS = 10_000L
+    private const val SOCKET_TIMEOUT_MS = 3_000
+
+    // Android itself looks up this host to see whether a new network has internet.
+    private const val INTERNET_HOST = "www.gstatic.com"
+
     // Longer than the service waits before it ends the OpenVPN process by force.
     private const val STOP_TIMEOUT_MS = 6_000L
-    private const val MAX_ATTEMPTS = 5
+    private const val MAX_ATTEMPTS = 6
+    private const val PING_BATCH = 8
+    private const val MAX_PINGS = 48
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var attempts: Job? = null
     private var listening = false
 
-    private val level = MutableStateFlow(ConnectionStatus.LEVEL_NOTCONNECTED)
+    /** OpenVPN's own name for what it is doing, and the library's grouping of those names. */
+    private data class Status(val name: String?, val level: ConnectionStatus)
+
+    private val status = MutableStateFlow(Status(null, ConnectionStatus.LEVEL_NOTCONNECTED))
     private val _state = MutableStateFlow<VpnState>(VpnState.Off)
     val state: StateFlow<VpnState> = _state.asStateFlow()
     private val _traffic = MutableStateFlow(Traffic())
@@ -60,21 +93,31 @@ object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
         VpnStatus.addByteCountListener(this)
     }
 
-    /** Tries [servers] in order until one connects. Permission must already be granted. */
-    fun connect(context: Context, servers: List<VpnServer>) {
+    /**
+     * Connects to the first server in [location] that works. Permission must already be granted.
+     * Public servers are asked to answer first, and only count as working once they carry traffic.
+     */
+    fun connect(context: Context, location: Location, results: ServerResults) {
         val app = context.applicationContext
-        val candidates = servers.take(MAX_ATTEMPTS)
         val previous = attempts
         attempts = scope.launch {
             previous?.cancelAndJoin()
             _traffic.value = Traffic()
+            _state.value = VpnState.Connecting(0, 0)
+            stopAndWait(app)
+            val candidates =
+                if (location.isCustom || location.isSingle) location.servers
+                else findAnswering(location.servers, results)
             var reason = FailReason.NoAnswer
             candidates.forEachIndexed { index, server ->
                 _state.value = VpnState.Connecting(index + 1, candidates.size)
                 stopAndWait(app)
-                val failure = tryServer(app, server)
+                val failure = tryServer(app, server, isLast = index == candidates.lastIndex)
+                    // An imported config may lead to a private network without internet.
+                    ?: if (location.isCustom || reachesInternet(app)) null else FailReason.NoInternet
+                results.onTried(server, worked = failure == null)
                 if (failure == null) {
-                    _state.value = VpnState.On(SystemClock.elapsedRealtime())
+                    _state.value = VpnState.On(SystemClock.elapsedRealtime(), server)
                     return@launch
                 }
                 reason = failure
@@ -82,6 +125,17 @@ object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
             stopAndWait(app)
             _state.value = VpnState.Failed(reason)
         }
+    }
+
+    /** Asks servers a few at a time, in order, until enough of them have answered. */
+    private suspend fun findAnswering(servers: List<VpnServer>, results: ServerResults): List<VpnServer> {
+        val pings = LinkedHashMap<VpnServer, Int?>()
+        for (batch in servers.take(MAX_PINGS).chunked(PING_BATCH)) {
+            pings += batch.map { scope.async { it to ServerCheck.ping(it) } }.awaitAll()
+            if (pings.values.count { it != null } >= MAX_ATTEMPTS) break
+        }
+        results.onPing(pings)
+        return pings.filterValues { it != null }.keys.take(MAX_ATTEMPTS)
     }
 
     fun disconnect(context: Context) {
@@ -95,8 +149,8 @@ object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
     }
 
     /** Returns null once connected, or why this server did not work. */
-    private suspend fun tryServer(context: Context, server: VpnServer): FailReason? {
-        level.value = ConnectionStatus.LEVEL_START
+    private suspend fun tryServer(context: Context, server: VpnServer, isLast: Boolean): FailReason? {
+        status.value = Status(null, ConnectionStatus.LEVEL_START)
         try {
             withContext(Dispatchers.IO) {
                 OpenVpnApi.startVpn(
@@ -107,26 +161,53 @@ object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
             VpnStatus.logError(e.message ?: "The config could not be read")
             return FailReason.BadConfig
         }
-        val outcome = withTimeoutOrNull(ANSWER_TIMEOUT_MS) {
-            level.first {
-                it == ConnectionStatus.LEVEL_CONNECTED ||
-                    it == ConnectionStatus.LEVEL_AUTH_FAILED ||
-                    it == ConnectionStatus.LEVEL_NOTCONNECTED
+        val outcome = withTimeoutOrNull(if (isLast) ANSWER_TIMEOUT_MS else SHORT_ANSWER_TIMEOUT_MS) {
+            status.first {
+                it.level == ConnectionStatus.LEVEL_CONNECTED ||
+                    it.level == ConnectionStatus.LEVEL_AUTH_FAILED ||
+                    it.level == ConnectionStatus.LEVEL_NOTCONNECTED ||
+                    // The server hung up. OpenVPN would keep asking it, but the next one is a better bet.
+                    (!isLast && it.name == "RECONNECTING")
             }
         }
-        return when (outcome) {
+        return when (outcome?.level) {
             ConnectionStatus.LEVEL_CONNECTED -> null
             ConnectionStatus.LEVEL_AUTH_FAILED -> FailReason.WrongLogin
             else -> FailReason.NoAnswer
         }
     }
 
+    /** Whether a site can be looked up and reached through the VPN. */
+    private suspend fun reachesInternet(context: Context): Boolean {
+        val works = withTimeoutOrNull(INTERNET_TIMEOUT_MS) {
+            // A lookup cannot be interrupted, so it runs apart from the wait for it.
+            while (!scope.async(Dispatchers.IO) { openSocketThroughVpn(context) }.await()) delay(500)
+            true
+        }
+        return works == true
+    }
+
+    private fun openSocketThroughVpn(context: Context): Boolean {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        @Suppress("DEPRECATION") // The replacement reports changes, but only the current state matters here.
+        val vpn = connectivity.allNetworks.find {
+            connectivity.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        } ?: return false
+        return try {
+            vpn.socketFactory.createSocket().use {
+                it.connect(InetSocketAddress(vpn.getByName(INTERNET_HOST), 443), SOCKET_TIMEOUT_MS)
+            }
+            true
+        } catch (_: IOException) {
+            false
+        }
+    }
+
     private suspend fun stopAndWait(context: Context) {
-        val current = level.value
-        if (current == ConnectionStatus.LEVEL_NOTCONNECTED) return
+        if (status.value.level == ConnectionStatus.LEVEL_NOTCONNECTED) return
         OpenVpnApi.stopVpn(context)
         withTimeoutOrNull(STOP_TIMEOUT_MS) {
-            level.first { it == ConnectionStatus.LEVEL_NOTCONNECTED }
+            status.first { it.level == ConnectionStatus.LEVEL_NOTCONNECTED }
         }
     }
 
@@ -138,7 +219,7 @@ object VpnController : VpnStatus.StateListener, VpnStatus.ByteCountListener {
         intent: Intent?,
     ) {
         scope.launch {
-            this@VpnController.level.value = level
+            status.value = Status(state, level)
             if (attempts?.isActive != true) follow(level)
         }
     }

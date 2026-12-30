@@ -18,8 +18,11 @@ object OvpnConfig {
     /**
      * Keeps only settings known to be harmless in a config downloaded from a public feed.
      * Returns null when nothing usable is left.
+     *
+     * With [askForLogin], the server is sent a username and password even if the config leaves that
+     * out. VPN Gate's configs do, although its servers can refuse a connection without the login.
      */
-    fun sanitise(raw: String): String? {
+    fun sanitise(raw: String, askForLogin: Boolean = false): String? {
         val kept = mutableListOf<String>()
         var block: String? = null
         var keepBlock = false
@@ -57,7 +60,18 @@ object OvpnConfig {
         if ("data-ciphers" !in seen) {
             kept.add(0, "data-ciphers " + listOfNotNull(MODERN_CIPHERS, cipher).joinToString(":"))
         }
+        if (askForLogin && "auth-user-pass" !in seen) kept.add(0, "auth-user-pass")
         return kept.joinToString("\n", postfix = "\n")
+    }
+
+    /** The first server named in a config, or null when it has none. */
+    fun endpoint(config: String): Endpoint? {
+        val options = config.lineSequence().map { it.trim().split(Regex("\\s+")) }
+        val remote = options.find { it[0] == "remote" && it.size > 1 } ?: return null
+        val port = (remote.getOrNull(2) ?: "1194").toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
+        // OpenVPN uses UDP unless told otherwise.
+        val protocol = remote.getOrNull(3) ?: options.find { it[0] == "proto" }?.getOrNull(1) ?: "udp"
+        return Endpoint(remote[1], port, udp = protocol.startsWith("udp"))
     }
 
     /** True when an imported file looks like an OpenVPN client config. */
