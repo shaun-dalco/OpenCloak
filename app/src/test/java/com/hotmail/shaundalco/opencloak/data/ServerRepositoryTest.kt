@@ -18,9 +18,11 @@ class ServerRepositoryTest {
     fun remembersServersAndWhatIsKnownAboutThem() {
         assertTrue(repository.savedServers().isNotEmpty()) // The ones shipped with the app.
 
-        val server = VpnServer("a", "JP", "Japan", "remote a 443\n", "vpn", "vpn", 5, 6, 7, 8)
-        repository.saveServers(listOf(server))
-        assertEquals(listOf(server), repository.savedServers())
+        val feeds = setOf("Official", "Pool")
+        val a = VpnServer("a", "JP", "Japan", "remote a 443\n<ca>\nX\n</ca>\n", "vpn", "vpn", 5, 6, 7, 8, feeds)
+        val servers = listOf(a, a.copy(id = "b", config = "remote b 443\n<ca>\nY\n</ca>\n"), a.copy(id = "c"))
+        repository.saveServers(servers)
+        assertEquals(servers, repository.savedServers())
 
         val health = mapOf("a" to Health(true, 30, 1, 2), "b" to Health(false))
         repository.saveHealth(health)

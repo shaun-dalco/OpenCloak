@@ -29,8 +29,8 @@ object ServerCheck {
 
     private val random = SecureRandom()
 
-    // Enough to check a few hundred servers in well under a minute without swamping a mobile link.
-    private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(32)
+    // Enough to check a thousand servers in about a minute without swamping a mobile link.
+    private val dispatcher: CoroutineDispatcher = Dispatchers.IO.limitedParallelism(48)
 
     /** Returns how long the server took to answer in milliseconds, or null when it did not. */
     suspend fun ping(server: VpnServer): Int? = withContext(dispatcher) {

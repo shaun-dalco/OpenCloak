@@ -21,6 +21,16 @@ class Settings(context: Context) {
         get() = prefs.getString("selected", null)
         set(value) = prefs.edit { putString("selected", value) }
 
+    /** Kept as the lists that are off, so that lists added in an update start out on. */
+    var disabledFeeds: Set<String>
+        get() = prefs.getStringSet("disabled_feeds", null)?.toSet().orEmpty()
+        set(value) = prefs.edit { putStringSet("disabled_feeds", value) }
+
+    /** When a list was last downloaded, in milliseconds since 1970, or 0. */
+    fun loadedAt(feed: VpnGateFeed): Long = prefs.getLong("loaded_${feed.name}", 0)
+
+    fun setLoadedAt(feed: VpnGateFeed, time: Long) = prefs.edit { putLong("loaded_${feed.name}", time) }
+
     var publicServerNoticeAccepted: Boolean
         get() = prefs.getBoolean("public_server_notice", false)
         set(value) = prefs.edit { putBoolean("public_server_notice", value) }

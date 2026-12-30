@@ -17,6 +17,7 @@ import com.hotmail.shaundalco.opencloak.data.ThemeChoice
 import com.hotmail.shaundalco.opencloak.data.VpnGateFeed
 import com.hotmail.shaundalco.opencloak.data.VpnServer
 import com.hotmail.shaundalco.opencloak.data.findByKey
+import com.hotmail.shaundalco.opencloak.data.forgetOld
 import com.hotmail.shaundalco.opencloak.data.groupByCountry
 import com.hotmail.shaundalco.opencloak.data.mergeServers
 import com.hotmail.shaundalco.opencloak.vpn.ServerResults
@@ -27,6 +28,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,6 +50,8 @@ data class AppState(
     /** Every known public server, including those that did not answer. */
     val servers: List<VpnServer> = emptyList(),
     val health: Map<String, Health> = emptyMap(),
+    /** Names of the [VpnGateFeed]s the user has turned off. */
+    val disabledFeeds: Set<String> = emptySet(),
     /** The public servers that answered, by country. */
     val locations: List<Location> = emptyList(),
     val custom: List<Location> = emptyList(),
@@ -62,7 +66,11 @@ data class AppState(
     val selected: Location?
         get() = custom.findByKey(selectedKey) ?: locations.findByKey(selectedKey) ?: locations.firstOrNull()
 
-    fun regrouped() = copy(locations = groupByCountry(servers, health, System.currentTimeMillis()))
+    /** The public servers from the lists that are on. The ones shipped with the app have no list. */
+    val enabledServers: List<VpnServer>
+        get() = servers.filter { it.feeds.isEmpty() || it.feeds.any { feed -> feed !in disabledFeeds } }
+
+    fun regrouped() = copy(locations = groupByCountry(enabledServers, health, System.currentTimeMillis()))
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -74,6 +82,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedKey = settings.selectedKey,
             favourites = settings.favourites,
             theme = settings.theme,
+            disabledFeeds = settings.disabledFeeds,
         )
     )
     val state: StateFlow<AppState> = _state.asStateFlow()
@@ -101,43 +110,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Downloads the lists and checks every server again. */
-    fun refresh() {
-        if (loading.isActive) return
-        loading = viewModelScope.launch { loadServers() }
-    }
+    fun refresh() = startLoading(downloadAll = true)
 
     /** Call when the app comes to the front. Checks again if the last results have gone stale. */
     fun refreshIfStale() {
-        if (!vpnIsBusy() && SystemClock.elapsedRealtime() - checkedAt > STALE_MS) refresh()
+        if (!vpnIsBusy() && SystemClock.elapsedRealtime() - checkedAt > STALE_MS) startLoading()
     }
 
-    private suspend fun loadServers() {
+    private fun startLoading(downloadAll: Boolean = false) {
+        if (loading.isActive) return
+        loading = viewModelScope.launch { loadServers(downloadAll) }
+    }
+
+    fun setFeedEnabled(feed: VpnGateFeed, enabled: Boolean) {
+        val disabled = settings.disabledFeeds.let { if (enabled) it - feed.name else it + feed.name }
+        settings.disabledFeeds = disabled
+        _state.update { it.copy(disabledFeeds = disabled).regrouped() }
+        if (!enabled) return
+        val previous = loading
+        loading = viewModelScope.launch {
+            previous.cancelAndJoin()
+            loadServers()
+        }
+    }
+
+    /** Lists change slowly and take data to download, so recent ones are used again. */
+    private fun needsDownload(feed: VpnGateFeed) =
+        System.currentTimeMillis() - settings.loadedAt(feed) !in 0 until DOWNLOAD_EVERY_MS ||
+            _state.value.servers.none { feed.name in it.feeds }
+
+    private suspend fun loadServers(downloadAll: Boolean = false) {
         _state.update { it.copy(listStatus = ListStatus.Loading, check = CheckProgress()) }
+        val feeds = VpnGateFeed.entries.filter {
+            it.name !in _state.value.disabledFeeds && (downloadAll || needsDownload(it))
+        }
         val check = ServerRound()
         val listed = coroutineScope {
             // Known servers are checked while the lists download, so the screen fills up quickly.
-            check.add(this, _state.value.servers)
-            VpnGateFeed.entries.map { feed -> async(Dispatchers.IO) { loadOrNull(feed) } }.count { load ->
-                val servers = load.await().orEmpty()
-                if (servers.isNotEmpty()) {
-                    _state.update {
-                        it.copy(servers = mergeServers(it.servers, servers, System.currentTimeMillis()))
-                            .regrouped()
-                    }
-                    check.add(this, _state.value.servers)
-                }
-                servers.isNotEmpty()
+            check.add(this, _state.value.enabledServers)
+            feeds.map { feed -> feed to async(Dispatchers.IO) { downloadOrNull(feed) } }.count { (feed, download) ->
+                val text = download.await() ?: return@count false
+                val known = _state.value.servers
+                val now = System.currentTimeMillis()
+                val merged = withContext(Dispatchers.Default) {
+                    val certificates = known.filter { it.feeds.any { name -> name != VpnGateFeed.Pool.name } }
+                        .maxByOrNull { it.listedAt }?.let { OvpnConfig.certificates(it.config) }
+                    val servers = feed.parse(text, certificates)
+                    if (servers.isEmpty()) null else mergeServers(known, servers, now)
+                } ?: return@count false
+                settings.setLoadedAt(feed, now)
+                _state.update { it.copy(servers = merged).regrouped() }
+                check.add(this, _state.value.enabledServers)
+                true
             }
         }
         if (!vpnIsBusy() && _state.value.check.answered > 0) checkedAt = SystemClock.elapsedRealtime()
         _state.update {
-            it.copy(listStatus = if (listed > 0) ListStatus.Ready else ListStatus.Failed)
+            it.copy(
+                // Without a new list, old servers are better than none.
+                servers = if (listed > 0) forgetOld(it.servers, it.health, System.currentTimeMillis()) else it.servers,
+                listStatus = if (listed > 0 || feeds.isEmpty()) ListStatus.Ready else ListStatus.Failed,
+            ).regrouped()
         }
         save()
     }
 
-    private fun loadOrNull(feed: VpnGateFeed): List<VpnServer>? = try {
-        feed.load()
+    private fun downloadOrNull(feed: VpnGateFeed): String? = try {
+        feed.download()
     } catch (_: IOException) {
         null
     }
@@ -340,6 +379,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private companion object {
         const val MAX_CONFIG_CHARS = 512 * 1024
         const val STALE_MS = 15 * 60 * 1000L
+        const val DOWNLOAD_EVERY_MS = 60 * 60 * 1000L
         const val SHOW_EVERY_MS = 700L
     }
 }

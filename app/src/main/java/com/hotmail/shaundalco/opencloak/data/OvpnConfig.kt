@@ -64,6 +64,11 @@ object OvpnConfig {
         return kept.joinToString("\n", postfix = "\n")
     }
 
+    /** The certificates and keys at the end of a config that [sanitise] returned. */
+    fun certificates(config: String): String = config.substring(certificatesStart(config))
+
+    fun certificatesStart(config: String): Int = config.indexOf('<').let { if (it < 0) config.length else it }
+
     /** The first server named in a config, or null when it has none. */
     fun endpoint(config: String): Endpoint? {
         val options = config.lineSequence().map { it.trim().split(Regex("\\s+")) }

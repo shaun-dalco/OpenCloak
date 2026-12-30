@@ -91,4 +91,17 @@ class VpnGateFeedTest {
         assertNull(OvpnConfig.endpoint("remote a.example 99999"))
         assertNull(OvpnConfig.endpoint("client"))
     }
+
+    @Test
+    fun completesServersThatComeWithoutCertificates() {
+        val certificates = OvpnConfig.certificates(OvpnConfig.sanitise(config)!!)
+        assertEquals("<ca>\nCERT\n</ca>\n", certificates)
+        val short = feed(row("a", 1, "JP", "proto tcp\nremote 203.0.113.9 995\n") + ",1,2")
+            .replace("ConfigData_Base64", "ConfigData_Base64,FirstSeen,LastAlive")
+        assertTrue(VpnGateFeed.Pool.parse(short, null).isEmpty())
+        val server = VpnGateFeed.Pool.parse(short, certificates).single()
+        assertEquals(Endpoint("203.0.113.9", 995, udp = false), OvpnConfig.endpoint(server.config))
+        assertTrue(server.config.endsWith(certificates))
+        assertEquals(setOf("Pool"), server.feeds)
+    }
 }

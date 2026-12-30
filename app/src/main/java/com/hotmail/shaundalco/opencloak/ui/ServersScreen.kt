@@ -49,6 +49,7 @@ import com.hotmail.shaundalco.opencloak.ListStatus
 import com.hotmail.shaundalco.opencloak.R
 import com.hotmail.shaundalco.opencloak.data.Health
 import com.hotmail.shaundalco.opencloak.data.Location
+import com.hotmail.shaundalco.opencloak.data.VpnGateFeed
 import com.hotmail.shaundalco.opencloak.data.VpnServer
 
 private enum class Filter(val label: String) {
@@ -168,6 +169,9 @@ fun ServersScreen(
                             query.isNotBlank() -> "Nothing matches “${query.trim()}”."
                             filter == Filter.Mine -> "Add your own .ovpn file to connect with another provider."
                             filter == Filter.Favourites -> "Tap a star to keep a server here."
+                            VpnGateFeed.entries.all { it.name in app.disabledFeeds } ->
+                                "Every server list is off. Turn one on in Settings, under Server lists."
+
                             app.listStatus == ListStatus.Loading -> "Servers show up here as they answer."
                             else -> "No servers yet. Check your internet connection, then update the list."
                         },
@@ -283,6 +287,7 @@ private fun ListSummary(app: AppState) {
             else "Updating the list."
 
         app.listStatus == ListStatus.Failed -> "Couldn't update the list. These are the last servers saved on this phone."
+        check.total == 0 && app.enabledServers.isEmpty() -> return
         check.total == 0 -> "Servers are checked again after you disconnect."
         check.answered == 0 -> "Couldn't check any servers. Check your internet connection."
         check.answered < check.done ->
