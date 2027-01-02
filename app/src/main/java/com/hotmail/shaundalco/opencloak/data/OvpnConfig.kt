@@ -13,7 +13,7 @@ object OvpnConfig {
     )
     private val allowedBlocks =
         setOf("ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2", "extra-certs")
-    private const val MODERN_CIPHERS = "AES-256-GCM:AES-128-GCM:CHACHA20-POLY1305"
+    private val MODERN_CIPHERS = listOf("AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305")
 
     /**
      * Keeps only settings known to be harmless in a config downloaded from a public feed.
@@ -58,11 +58,17 @@ object OvpnConfig {
         if (block != null || "remote" !in seen || "ca" !in seen) return null
         // OpenVPN 2.6 and later refuse the older ciphers these servers use unless they are listed.
         if ("data-ciphers" !in seen) {
-            kept.add(0, "data-ciphers " + listOfNotNull(MODERN_CIPHERS, cipher).joinToString(":"))
+            val ciphers = MODERN_CIPHERS + listOfNotNull(cipher).filterNot { it in MODERN_CIPHERS }
+            kept.add(0, "data-ciphers " + ciphers.joinToString(":"))
         }
         if (askForLogin && "auth-user-pass" !in seen) kept.add(0, "auth-user-pass")
         return kept.joinToString("\n", postfix = "\n")
     }
+
+    /** The certificates and keys at the end of a config that [sanitise] returned. */
+    fun certificates(config: String): String = config.substring(certificatesStart(config))
+
+    fun certificatesStart(config: String): Int = config.indexOf('<').let { if (it < 0) config.length else it }
 
     /** The first server named in a config, or null when it has none. */
     fun endpoint(config: String): Endpoint? {

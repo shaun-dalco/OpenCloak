@@ -1,8 +1,8 @@
 package com.hotmail.shaundalco.opencloak.data
 
+import com.hotmail.shaundalco.opencloak.AppState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ServerListTest {
@@ -56,22 +56,46 @@ class ServerListTest {
     }
 
     @Test
-    fun keepsServersFromEarlierListsForAFewDays() {
-        val known = listOf(
-            server("recent", listedAt = now - 5 * hour),
-            server("old", listedAt = now - 100 * hour),
-            server("again", listedAt = now - 5 * hour),
-        )
-        val merged = mergeServers(known, listOf(server("new"), server("again", score = 7)), now)
-        assertEquals(setOf("recent", "new", "again"), merged.map { it.id }.toSet())
-        assertEquals(7, merged.single { it.id == "again" }.score)
+    fun addsNewServersAndUpdatesKnownOnes() {
+        val known = listOf(server("known"), server("again").copy(feeds = setOf("One")))
+        val listed = listOf(server("new"), server("again", score = 7)).map { it.copy(feeds = setOf("Two")) }
+        val merged = mergeServers(known, listed, now).associateBy { it.id }
+        assertEquals(setOf("known", "new", "again"), merged.keys)
+        assertEquals(7, merged.getValue("again").score)
+        assertEquals(now, merged.getValue("again").listedAt)
+        assertEquals(setOf("One", "Two"), merged.getValue("again").feeds)
     }
 
     @Test
     fun listsARenamedServerOnce() {
-        val old = server("same", listedAt = now - hour)
-        val merged = mergeServers(listOf(old), listOf(old.copy(id = "renamed")), now)
+        val old = server("same", listedAt = now - hour).copy(feeds = setOf("One"))
+        val merged = mergeServers(listOf(old), listOf(old.copy(id = "renamed", feeds = setOf("Two"))), now)
         assertEquals(listOf("renamed"), merged.map { it.id })
-        assertTrue(merged.single().listedAt == now)
+        assertEquals(setOf("One", "Two"), merged.single().feeds)
+    }
+
+    @Test
+    fun forgetsOldServersAndSoonerWhenTheyAreSilent() {
+        val servers = listOf(
+            server("recent", listedAt = now - 5 * hour), server("old", listedAt = now - 100 * hour),
+            server("silent", listedAt = now - 7 * hour), server("quiet", listedAt = now - 5 * hour),
+            server("unchecked", listedAt = now - 7 * hour),
+        )
+        val health = mapOf("recent" to Health(true), "silent" to Health(false), "quiet" to Health(false))
+        assertEquals(setOf("recent", "quiet", "unchecked"), forgetOld(servers, health, now).map { it.id }.toSet())
+    }
+
+    @Test
+    fun hidesServersThatOnlyTurnedOffListsHave() {
+        val state = AppState(
+            servers = listOf(
+                server("official").copy(feeds = setOf("Official")),
+                server("both").copy(feeds = setOf("Official", "Cache")),
+                server("cache").copy(feeds = setOf("Cache")),
+                server("shipped"),
+            ),
+            disabledFeeds = setOf("Official"),
+        )
+        assertEquals(listOf("both", "cache", "shipped"), state.enabledServers.map { it.id })
     }
 }

@@ -40,9 +40,10 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hotmail.shaundalco.opencloak.MainViewModel
 import com.hotmail.shaundalco.opencloak.PendingImport
+import com.hotmail.shaundalco.opencloak.data.ServerFeed
 import com.hotmail.shaundalco.opencloak.vpn.VpnController
 
-private enum class Screen { Home, Servers, Settings, Log }
+private enum class Screen { Home, Servers, Settings, Feeds, Log }
 
 @Composable
 fun OpenCloakApp(model: MainViewModel) {
@@ -88,7 +89,7 @@ fun OpenCloakApp(model: MainViewModel) {
         onStopOrDispose { }
     }
 
-    val back = { screen = if (screen == Screen.Log) Screen.Settings else Screen.Home }
+    val back = { screen = if (screen == Screen.Log || screen == Screen.Feeds) Screen.Settings else Screen.Home }
     BackHandler(screen != Screen.Home) { back() }
 
     LaunchedEffect(app.message) {
@@ -131,12 +132,16 @@ fun OpenCloakApp(model: MainViewModel) {
                 Screen.Settings -> SettingsScreen(
                     theme = app.theme,
                     onTheme = model::setTheme,
+                    feedsOn = ServerFeed.entries.count { it.name !in app.disabledFeeds },
+                    onFeeds = { screen = Screen.Feeds },
                     onImport = { picker.launch(arrayOf("*/*")) },
                     onAlwaysOn = { openVpnSettings(context) },
                     onLog = { screen = Screen.Log },
                     onAbout = { showAbout = true },
                     onBack = back,
                 )
+
+                Screen.Feeds -> FeedsScreen(app, model::setFeedEnabled, back)
 
                 Screen.Log -> LogScreen(back)
             }
@@ -173,7 +178,8 @@ private fun PublicServerNotice(onAccept: () -> Unit, onDismiss: () -> Unit) {
         title = { Text("These servers are public") },
         text = {
             Text(
-                "They are run by volunteers for the VPN Gate project, not by OpenCloak. VPN Gate keeps " +
+                "Most are run by volunteers for the VPN Gate project, and a few by the non-profit Riseup. " +
+                    "None are run by OpenCloak. VPN Gate keeps " +
                     "logs that include your IP address and the sites you connect to. Don't rely on them " +
                     "for anything sensitive. You can import a config from a provider you trust in Settings."
             )
@@ -217,8 +223,9 @@ private fun AboutDialog(onDismiss: () -> Unit) {
         title = { Text("OpenCloak $version") },
         text = {
             Text(
-                "Public servers come from the VPN Gate project at vpngate.net, partly through copies of its " +
-                    "list by AbolDev and 9xN on GitHub.\n\n" +
+                "Public servers come from Riseup at riseup.net, which runs on donations, and from the VPN " +
+                    "Gate project at vpngate.net, partly through copies of its " +
+                    "list on GitHub. Settings has them all under Server lists.\n\n" +
                     "Connections use OpenVPN for Android by Arne Schwabe. The Archivo typeface is used " +
                     "under the SIL Open Font License. Map outlines come from Natural Earth.\n\nSource code: github.com/shaun-dalco/OpenCloak"
             )

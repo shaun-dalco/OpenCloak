@@ -17,6 +17,8 @@ data class VpnServer(
     val sessions: Int = 0,
     /** When a feed last listed this server, in milliseconds since 1970. */
     val listedAt: Long = 0,
+    /** Names of the [ServerFeed]s that have listed this server. */
+    val feeds: Set<String> = emptySet(),
 )
 
 /** Something the user can pick: a country, one server in it, or one imported config. */
