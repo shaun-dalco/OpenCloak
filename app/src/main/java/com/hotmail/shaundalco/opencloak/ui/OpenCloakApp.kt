@@ -225,7 +225,7 @@ private fun AboutDialog(onDismiss: () -> Unit) {
             Text(
                 "Public servers come from Riseup at riseup.net, which runs on donations, and from the VPN " +
                     "Gate project at vpngate.net, partly through copies of its " +
-                    "list on GitHub. Settings has them all under Server lists.\n\n" +
+                    "list on GitHub and at vpnhub.me. Settings has them all under Server lists.\n\n" +
                     "Connections use OpenVPN for Android by Arne Schwabe. The Archivo typeface is used " +
                     "under the SIL Open Font License. Map outlines come from Natural Earth.\n\nSource code: github.com/shaun-dalco/OpenCloak"
             )
