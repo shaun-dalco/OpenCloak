@@ -2,20 +2,26 @@ package com.hotmail.shaundalco.opencloak.data
 
 import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URL
 import java.util.Base64
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 
 private const val GITHUB = "https://raw.githubusercontent.com"
+private const val VPNHUB = "https://vpnhub.me/api/mcp"
 private const val RISEUP = "https://api.black.riseup.net"
 
 /**
  * Lists of free public servers. Riseup lists its own. The others all list servers of the VPN Gate
  * project (https://www.vpngate.net), which has thousands but gives out only about 100 at a time, and
  * not the same ones to everybody. The copies on GitHub are made from other places at other times, so
- * each adds different servers.
+ * each adds different servers. VPNHub is a directory that also keeps servers from long ago.
  *
  * The names are saved on the phone, so renaming one resets its setting.
  */
@@ -43,6 +49,9 @@ enum class ServerFeed(
         "$GITHUB/GeorgeXie2333/vpngate-list-mirror/main/data/vpngate.csv",
     ),
 
+    /** Has VPN Gate servers in China and India, which the other lists hardly ever show. */
+    VpnHub("VPNHub", "vpnhub.me", VPNHUB, ::parseVpnHub),
+
     /** Gives only addresses, so it needs the certificates from one of the lists above. */
     Pool("vpngate-pool", "github.com/svg8bit", "$GITHUB/svg8bit/vpngate-pool/main/servers.csv"),
 
@@ -51,10 +60,14 @@ enum class ServerFeed(
 
     /** Blocks, so call it off the main thread. */
     @Throws(IOException::class)
-    fun download(): String = if (this == Riseup) downloadRiseup() else download(url)
+    fun download(): String = when (this) {
+        Riseup -> downloadRiseup()
+        VpnHub -> downloadVpnHub()
+        else -> download(url)
+    }
 
     /** Whether the servers come with the certificates that all of VPN Gate's servers share. */
-    val hasVpnGateCertificates get() = this != Riseup && this != Pool
+    val hasVpnGateCertificates get() = this != Riseup && this != VpnHub && this != Pool
 
     /** Reads a downloaded list. [certificates] complete the servers that come without their own. */
     fun parse(text: String, certificates: String?): List<VpnServer> =
@@ -70,11 +83,18 @@ enum class ServerFeed(
 private const val MAX_BYTES = 8 * 1024 * 1024
 
 @Throws(IOException::class)
-private fun download(url: String): String {
+private fun download(url: String, body: String? = null): String {
     val connection = URL(url).openConnection() as HttpURLConnection
     connection.connectTimeout = 15_000
     connection.readTimeout = 60_000
     try {
+        if (body != null) {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty("Accept", "application/json, text/event-stream")
+            connection.setRequestProperty("MCP-Protocol-Version", "2025-11-25")
+            connection.outputStream.use { it.write(body.toByteArray()) }
+        }
         if (connection.responseCode != HttpURLConnection.HTTP_OK) {
             throw IOException("Server list returned HTTP ${connection.responseCode}")
         }
@@ -145,6 +165,83 @@ private fun toServer(certificates: String?, field: (String) -> String?): VpnServ
         speedBps = field("speed")?.toLongOrNull() ?: 0,
         score = field("score")?.toLongOrNull() ?: 0,
         sessions = field("numvpnsessions")?.toIntOrNull() ?: 0,
+    )
+}
+
+private val VPNHUB_COUNTRIES = listOf("cn", "in")
+
+/**
+ * VPNHub's answers for each country, one per line. Its entries can be months old, and many machines
+ * have moved to a new address since. VPN Gate keeps their names up to date, so each name is looked
+ * up and its current address added as "now".
+ */
+@Throws(IOException::class)
+private fun downloadVpnHub(): String {
+    val answers = VPNHUB_COUNTRIES.map { country ->
+        val arguments = JSONObject().put("country", country).put("type", "open").put("limit", 100)
+        val request = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "tools/call")
+            .put("params", JSONObject().put("name", "list_vpns").put("arguments", arguments))
+        try {
+            JSONObject(download(VPNHUB, request.toString()))
+        } catch (e: JSONException) {
+            throw IOException(e)
+        }
+    }
+    val rows = answers.flatMap(::vpnHubRows)
+    val names = rows.map { it.optString("hostname") }.filter { it.endsWith(".opengw.net") }.distinct()
+    val lookups = Executors.newFixedThreadPool(16)
+    try {
+        val addresses = lookups.invokeAll(names.map { Callable { currentAddress(it) } }, 20, TimeUnit.SECONDS)
+            .map { if (it.isCancelled) null else it.get() }
+        val current = names.zip(addresses).toMap()
+        rows.forEach { it.putOpt("now", current[it.optString("hostname")]) }
+    } catch (e: InterruptedException) {
+        throw IOException(e)
+    } finally {
+        lookups.shutdownNow()
+    }
+    return answers.joinToString("\n")
+}
+
+private fun currentAddress(host: String): String? = try {
+    InetAddress.getAllByName(host).firstOrNull { it is Inet4Address }?.hostAddress
+} catch (_: IOException) {
+    null
+}
+
+private fun vpnHubRows(answer: JSONObject): List<JSONObject> {
+    val rows = answer.optJSONObject("result")?.optJSONObject("structuredContent")?.optJSONArray("vpns")
+        ?: return emptyList()
+    return (0 until rows.length()).mapNotNull(rows::optJSONObject)
+}
+
+internal fun parseVpnHub(text: String, certificates: String?): List<VpnServer> = try {
+    if (certificates == null) emptyList()
+    else text.lines().filter { it.isNotBlank() }.flatMap { vpnHubRows(JSONObject(it)) }
+        .flatMap { row -> listOf("now", "ip").mapNotNull { toVpnHubServer(row, row.optString(it), certificates) } }
+        .distinctBy { it.id }
+} catch (_: JSONException) {
+    emptyList()
+}
+
+private fun toVpnHubServer(row: JSONObject, address: String, certificates: String): VpnServer? {
+    if (!address.matches(Regex("\\d{1,3}(\\.\\d{1,3}){3}"))) return null
+    val code = row.optString("country").uppercase().takeIf { it.matches(Regex("[A-Z]{2}")) } ?: return null
+    val ports = row.optJSONObject("info")?.optJSONObject("open") ?: return null
+    val protocol = listOf("tcp", "udp").find { ports.optInt(it) > 0 } ?: return null
+    val config = OvpnConfig.sanitise(
+        "${CONFIG_START}proto $protocol\nremote $address ${ports.optInt(protocol)}\n$certificates",
+        askForLogin = true,
+    )?.takeIf { OvpnConfig.endpoint(it) != null } ?: return null
+    return VpnServer(
+        // Machines share and change names here, so the address tells them apart.
+        id = address,
+        countryCode = code,
+        name = code,
+        config = config,
+        username = ServerFeed.USERNAME,
+        password = ServerFeed.PASSWORD,
+        score = row.optLong("score"),
     )
 }
 
